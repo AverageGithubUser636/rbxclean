@@ -1,0 +1,178 @@
+<div align="center">
+
+<img src="docs/images/icon-256.png" width="128" alt="Roblox Cleaner icon">
+
+<h1>Roblox Cleaner</h1>
+
+<p><b>Portable Roblox leftovers cleaner for Windows 10/11.</b><br>
+One ~95 KB <code>.exe</code>. No installer, no dependencies, no internet access.</p>
+
+[![Latest release](https://img.shields.io/github/v/release/Sidoyman/rbxclean?style=flat-square)](https://github.com/Sidoyman/rbxclean/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Sidoyman/rbxclean/total?style=flat-square)](https://github.com/Sidoyman/rbxclean/releases)
+[![License: MIT](https://img.shields.io/github/license/Sidoyman/rbxclean?style=flat-square)](LICENSE)
+![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square)
+![Size](https://img.shields.io/badge/size-~95%20KB-brightgreen?style=flat-square)
+![Languages](https://img.shields.io/badge/languages-11-blue?style=flat-square)
+
+**[⬇ Download](https://github.com/Sidoyman/rbxclean/releases/latest)** ·
+[Screenshots](#screenshots) ·
+[What it removes](#what-it-removes) ·
+[Safety](#safety-by-design) ·
+[FAQ](#faq) ·
+[Build](#build-from-source) ·
+[Русский](README.ru.md)
+
+<br>
+
+<img src="docs/images/screenshot-main.png" width="720" alt="Roblox Cleaner main window: list of Roblox leftovers with sizes and cleanup levels">
+
+</div>
+
+## Why
+
+Roblox leaves a lot behind: old client versions, a multi-gigabyte cache, logs, settings, registry keys, shortcuts and startup entries.
+Uninstalling does not remove all of it. **Roblox Cleaner** finds it, shows what it found with sizes **before** deleting anything,
+and removes only what you select.
+
+## Features
+
+- **Four cleanup levels**, from light (cache and logs) to radical (Microsoft Store version and third-party launchers).
+- **Preview first:** every item is listed with its size; tick or untick items one by one.
+- **Your Studio work is protected:** plugins, autosaves and `Documents\Roblox` are never ticked automatically.
+- **All user profiles** mode for shared PCs (restarts itself as administrator on request).
+- **Registry and startup:** removes Roblox keys, protocol handlers, uninstall entries and `Run`/`Startup` entries.
+- **Bloxstrap / Fishstrap** support (level 4).
+- **11 languages**, picked from your Windows language and switchable in the window.
+- **Tiny and portable:** a single C/WinAPI executable, ~95 KB, nothing is installed, nothing is left behind except `rbxclean.log`.
+
+## Screenshots
+
+<div align="center">
+
+| Confirmation before deleting | 
+|:---:|
+| <img src="docs/images/screenshot-confirm.png" width="640" alt="Confirmation dialog showing the number of items and the space that will be freed"> |
+
+| Русский | Deutsch |
+|:---:|:---:|
+| <img src="docs/images/screenshot-ru.png" alt="Russian interface"> | <img src="docs/images/screenshot-de.png" alt="German interface"> |
+
+</div>
+
+## What it removes
+
+| Level | Removes |
+|:---:|---|
+| **1 Light** | Old client versions (the newest stays), client logs, downloads, resource cache, `Temp\Roblox`, crash dumps |
+| **2 Medium** | Level 1 + client local data, client and global settings |
+| **3 Full** | Level 2 + the whole Roblox folder (client, Studio, versions), registry keys (`ROBLOX Corporation`, `roblox*` protocols, uninstall entries), Start menu folder, desktop shortcuts, Startup shortcuts and `Run` entries; Program Files copies (needs administrator) |
+| **4 Radical** | Level 3 + Roblox from the Microsoft Store (package and data), Bloxstrap and Fishstrap and their startup shortcuts |
+
+Never ticked automatically, marked **YOUR DATA**: Studio plugins, Studio autosaves, `Documents\Roblox` (your places and projects).
+
+## Quick start
+
+1. Download `rbxclean.exe` from the [latest release](https://github.com/Sidoyman/rbxclean/releases/latest).
+2. Run it. It scans automatically and lists what it found.
+3. Choose a level (or tick items by hand) and press **Clean selected**, then confirm.
+4. Optional: tick **All user profiles** to clean every account on the PC (administrator rights are requested).
+
+**Close Roblox** stops running Roblox processes; cleaning does it for you too.
+Command line: `rbxclean.exe /all` starts in all-profiles mode.
+
+## Safety by design
+
+- **No network access.** The program does not connect to the internet and has no telemetry.
+- **Roblox-only paths.** It refuses paths that do not look Roblox-related and does not follow junctions or symbolic links.
+- **Preview and confirmation.** Nothing is deleted until you press the button and confirm. Studio data triggers an extra warning.
+- **Log.** Every action is written to `rbxclean.log` next to the exe.
+- **No undo.** Deletion is permanent (no Recycle Bin) and registry keys are removed without a backup; Roblox recreates them on the next install.
+- **Save your work first.** Running Roblox and Studio processes are closed without a save prompt.
+
+## Languages
+
+English (default) · Русский · Polski · Deutsch · Español · Português (BR) · Français · Türkçe · 中文 · 日本語 · 한국어
+
+The language follows your Windows display language and can be changed with the drop-down in the top-right corner.
+Translations have not been reviewed by native speakers, so corrections are very welcome (see [Contributing](#contributing)).
+
+## FAQ
+
+<details>
+<summary><b>Windows SmartScreen or my antivirus warns about the file. Is it safe?</b></summary>
+
+The executable is not code-signed yet, and a small, new, unsigned tool that deletes files and registry keys looks suspicious to heuristics.
+The full source is in this repository, the program has no network code, and every release lists its SHA-256 in `SHA256SUMS`
+(`Get-FileHash .\rbxclean.exe -Algorithm SHA256` in PowerShell). The release notes link to a VirusTotal scan.
+If SmartScreen blocks it: **More info → Run anyway**, but only for a file whose hash matches the release.
+</details>
+
+<details>
+<summary><b>Will it delete my Roblox account, games or purchases?</b></summary>
+
+No. Those live on Roblox servers. Only files on this PC are removed. After a deep cleanup you will have to reinstall Roblox and may have to sign in again.
+</details>
+
+<details>
+<summary><b>Will it delete my Studio projects?</b></summary>
+
+Not unless you tick them yourself. Plugins, autosaves and `Documents\Roblox` are marked **YOUR DATA**, never selected automatically, and trigger an extra warning.
+</details>
+
+<details>
+<summary><b>Why does "All user profiles" need administrator rights?</b></summary>
+
+Other users' files and registry hives are protected by Windows. The program asks to restart itself as administrator only when you tick that option.
+</details>
+
+<details>
+<summary><b>Does it work with the Microsoft Store version, Bloxstrap and Fishstrap?</b></summary>
+
+Yes, at level 4. Bloxstrap/Fishstrap folders and startup shortcuts are covered. The Microsoft Store version has not been verified on a real system yet, and some less common paths are unconfirmed. Please [open an issue](https://github.com/Sidoyman/rbxclean/issues/new/choose) with the log if something is missed.
+</details>
+
+<details>
+<summary><b>Where is the log?</b></summary>
+
+`rbxclean.log`, next to `rbxclean.exe`. If the exe sits in a read-only folder no log can be written, so run it from a writable folder (for example Downloads or the Desktop).
+</details>
+
+## Build from source
+
+Requires [MinGW-w64](https://www.mingw-w64.org/) (`gcc` and `windres`) in `PATH`.
+
+```bat
+build.bat
+```
+
+This runs `windres` and `gcc -Os -s -municode -mwindows -static` and produces `rbxclean.exe`.
+
+| Task | Command |
+|---|---|
+| Regenerate translations (`lang.h`) | `python tools/genlang.py lang.h 11` |
+| Regenerate the icon | `python tools/mkicon.py` (needs Pillow) |
+
+### Project layout
+
+```
+rbxclean.c         application (C, pure WinAPI)
+lang.h             generated string table (11 languages)
+rbxclean.rc        icon, version info, manifest
+rbxclean.manifest  requestedExecutionLevel=asInvoker, Windows 10/11
+tools/             translation and icon generators
+docs/              release checklist, images
+```
+
+## Contributing
+
+- **Translations:** edit the strings in `tools/genlang.py`, run it, rebuild, open a pull request. Or just open a "Translation fix" issue.
+- **Missed or wrongly removed items:** open a "Bug report" issue and attach the relevant part of `rbxclean.log`.
+
+## Disclaimer
+
+Roblox Cleaner is an unofficial community tool. It is **not affiliated with, authorized or endorsed by Roblox Corporation**.
+Roblox is a trademark of Roblox Corporation. Use at your own risk; see the [license](LICENSE).
+
+## License
+
+[MIT](LICENSE) © 2026 Sidoyman

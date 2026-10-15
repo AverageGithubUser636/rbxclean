@@ -1,0 +1,5 @@
+# build output
+*.o
+*.exe
+rbxclean.log
+__pycache__/
