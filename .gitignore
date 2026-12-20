@@ -1,5 +1,9 @@
 # build output
+/target
 *.o
 *.exe
 rbxclean.log
 __pycache__/
+
+# local tool configuration
+.serena/

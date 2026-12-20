@@ -68,7 +68,13 @@ Roblox оставляет много мусора: старые версии к�
 
 ## Сборка
 
-Нужен [MinGW-w64](https://www.mingw-w64.org/) (`gcc`, `windres`) в `PATH`, затем `build.bat`. Переводы: `python tools/genlang.py lang.h 11`. Иконка: `python tools/mkicon.py` (нужен Pillow).
+Нужны [Rust](https://rustup.rs/) (stable) и Windows SDK (`rc.exe`, ставится вместе с Visual Studio Build Tools) на Windows 10/11. Затем:
+
+```powershell
+cargo build --release
+```
+
+Готовый файл: `target/release/rbxclean.exe`. Начиная с версии 2.0.0 программа написана на Rust с интерфейсом на [GPUI](https://www.gpui.rs/). Старая реализация на C (1.x) сохранена в `legacy/`. Переводы: `python tools/genlang.py src/lang_table.rs 11`. Иконка: `python tools/mkicon.py` (нужен Pillow).
 
 ## Дисклеймер
 

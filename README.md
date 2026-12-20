@@ -139,26 +139,40 @@ Yes, at level 4. Bloxstrap/Fishstrap folders and startup shortcuts are covered. 
 
 ## Build from source
 
-Requires [MinGW-w64](https://www.mingw-w64.org/) (`gcc` and `windres`) in `PATH`.
+Requires the [Rust toolchain](https://rustup.rs/) (stable) and the Windows SDK (`rc.exe`, included with Visual Studio Build Tools) on Windows 10/11.
 
-```bat
-build.bat
+```powershell
+cargo build --release
 ```
 
-This runs `windres` and `gcc -Os -s -municode -mwindows -static` and produces `rbxclean.exe`.
+The binary is written to `target/release/rbxclean.exe`. Since version 2.0.0 the application is written in Rust with a [GPUI](https://www.gpui.rs/) interface.
 
 | Task | Command |
 |---|---|
-| Regenerate translations (`lang.h`) | `python tools/genlang.py lang.h 11` |
+| Run tests | `cargo test` |
+| Lint | `cargo clippy --all-targets -- -D warnings` |
+| Regenerate translations (`src/lang_table.rs`) | `python tools/genlang.py src/lang_table.rs 11` |
 | Regenerate the icon | `python tools/mkicon.py` (needs Pillow) |
 
 ### Project layout
 
 ```
-rbxclean.c         application (C, pure WinAPI)
-lang.h             generated string table (11 languages)
-rbxclean.rc        icon, version info, manifest
-rbxclean.manifest  requestedExecutionLevel=asInvoker, Windows 10/11
+src/main.rs        binary entry point
+src/lib.rs         window bootstrap and application start-up
+src/app.rs         GPUI interface (list, dialogs, progress)
+src/lang_table.rs  generated string table (11 languages)
+src/win.rs         Win32 API wrappers (registry, files, processes)
+src/items.rs       target definitions per cleanup level
+src/scan.rs        detection of existing traces
+src/clean.rs       cleanup worker
+src/log.rs         rbxclean.log writer
+src/profile.rs     Roblox profile discovery (all-profiles mode)
+src/fsops.rs       deletion and directory size helpers
+src/proc.rs        Roblox process lookup and termination
+src/i18n.rs        localization and placeholder formatting
+rbxclean.rc        icon and version info (rustc embeds its own app manifest)
+rbxclean.manifest  reference manifest: asInvoker, Windows 10/11, DPI awareness
+legacy/            archived C implementation (1.x)
 tools/             translation and icon generators
 docs/              release checklist, images
 ```

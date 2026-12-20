@@ -1,6 +1,6 @@
 # Release checklist / Чек-лист выпуска
 
-1. Clean build from the tagged sources (`build.bat`), then `sha256sum rbxclean.exe rbxclean.c lang.h ... > SHA256SUMS`
+1. Clean build from the tagged sources (`cargo build --release --locked`), then `sha256sum target/release/rbxclean.exe > SHA256SUMS`
    (PowerShell: `Get-FileHash -Algorithm SHA256`). Publish the hashes next to the download.
 2. Upload `rbxclean.exe` and the release zip to https://www.virustotal.com before publishing; keep the report links in the release notes.
    A few detections out of ~70 engines on an unsigned system-cleanup tool are common; check which engines and what they name.
