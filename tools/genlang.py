@@ -205,14 +205,20 @@ def main(path, nlang):
            "pub const NSTR: usize = %d;" % len(S), "",
            "pub static LANGS: [LangDef; NLANG] = ["]
     for l in langs:
-        out.append("    LangDef { code: %s, name: %s, lang_id: 0x%02X }," % (
-            rstr(l[0]), rstr(l[1]), LANGIDS[l[2]]))
+        out += [
+            "    LangDef {",
+            "        code: %s," % rstr(l[0]),
+            "        name: %s," % rstr(l[1]),
+            "        lang_id: 0x%02X," % LANGIDS[l[2]],
+            "    },",
+        ]
     out += ["];", "", "/// String identifiers: index into a row of `STRINGS`.", "pub mod sid {"]
     for i, (k, _) in enumerate(S):
         out.append("    pub const %s: usize = %d;" % (k, i))
     out += ["}", "", "pub static STRINGS: [[&str; NSTR]; NLANG] = ["]
     for i, l in enumerate(langs):
-        out.append("    [ // %s" % l[0])
+        out.append("    [")
+        out.append("        // %s" % l[0])
         for k, v in S:
             out.append("        %s," % rstr(v[i]))
         out.append("    ],")
