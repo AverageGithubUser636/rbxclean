@@ -279,6 +279,20 @@ fn add_run(
     }
 }
 
+/// Adds a `Kind::Store` item for every directory in `<local>\Packages` matching `pattern`.
+fn add_store_packages(items: &mut Vec<Item>, prof: ProfRef<'_>, pattern: &str, label_id: usize) {
+    let Some((_, p)) = prof else { return };
+    let base = format!(r"{}\Packages", p.local);
+    let pat = format!("{base}\\{pattern}");
+    for fd in win::find_files(&pat, false) {
+        if !fd.is_dir() {
+            continue;
+        }
+        let d = format!("{base}\\{}", fd.name);
+        add_text(items, prof, Kind::Store, 4, false, label_id, &d, None);
+    }
+}
+
 fn build_profile(items: &mut Vec<Item>, profiles: &ProfileSet, idx: usize) {
     let p = &profiles.profiles[idx];
     let prof = Some((idx, p));
@@ -332,6 +346,46 @@ fn build_profile(items: &mut Vec<Item>, profiles: &ProfileSet, idx: usize) {
         false,
         sid::CACHEDB,
         r"%LOCALAPPDATA%\Roblox\rbx-storage.*",
+        None,
+    );
+    add_text(
+        items,
+        prof,
+        Kind::Path,
+        1,
+        false,
+        sid::STORAGE_SC,
+        r"%LOCALAPPDATA%\Roblox\rbx-storage-sc",
+        None,
+    );
+    add_text(
+        items,
+        prof,
+        Kind::Path,
+        1,
+        false,
+        sid::OTA_BACKUPS,
+        r"%LOCALAPPDATA%\Roblox\OTAPatchBackups",
+        None,
+    );
+    add_text(
+        items,
+        prof,
+        Kind::Path,
+        1,
+        false,
+        sid::INSTALLER_TMP,
+        r"%LOCALAPPDATA%\Roblox\RobloxPlayerInstaller",
+        None,
+    );
+    add_text(
+        items,
+        prof,
+        Kind::Path,
+        1,
+        false,
+        sid::CAPTURE_TMP,
+        r"%LOCALAPPDATA%\Roblox\tmp-capture-storage",
         None,
     );
     add_text(
@@ -619,18 +673,14 @@ fn build_profile(items: &mut Vec<Item>, profiles: &ProfileSet, idx: usize) {
         "RunOnce",
     );
 
-    // Level 4: Microsoft Store version and third-party launchers.
-    let pat = subst(r"%LOCALAPPDATA%\Packages\ROBLOXCORPORATION.ROBLOX_*", p);
-    if let Some(sep) = pat.rfind('\\') {
-        let parent = &pat[..sep];
-        for fd in win::find_files(&pat, false) {
-            if !fd.is_dir() {
-                continue;
-            }
-            let d = format!("{parent}\\{}", fd.name);
-            add_text(items, prof, Kind::Store, 4, false, sid::STORE, &d, None);
-        }
-    }
+    // Level 4: Microsoft Store versions and third-party launchers.
+    add_store_packages(items, prof, "ROBLOXCORPORATION.ROBLOX_*", sid::STORE);
+    add_store_packages(
+        items,
+        prof,
+        "ROBLOXCORPORATION.ROBLOXSTUDIO_*",
+        sid::STORE_STUDIO,
+    );
     add_arg1(
         items,
         prof,
@@ -761,4 +811,128 @@ pub fn build_targets(all: bool) -> TargetSet {
     }
     build_system(&mut items, &profiles);
     TargetSet { profiles, items }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{self, TempDir};
+    use crate::win::Root;
+
+    #[test]
+    fn build_targets_includes_new_cleanup_items() {
+        let set = build_targets(false);
+        let local = win::expand_env("%LOCALAPPDATA%");
+        for (label_id, dir) in [
+            (sid::STORAGE_SC, "rbx-storage-sc"),
+            (sid::OTA_BACKUPS, "OTAPatchBackups"),
+            (sid::INSTALLER_TMP, "RobloxPlayerInstaller"),
+            (sid::CAPTURE_TMP, "tmp-capture-storage"),
+        ] {
+            let path = format!("{local}\\Roblox\\{dir}");
+            let it = set
+                .items
+                .iter()
+                .find(|it| it.kind == Kind::Path && it.path.eq_ignore_ascii_case(&path))
+                .unwrap_or_else(|| panic!("missing cleanup target {dir}"));
+            assert_eq!(it.level, 1);
+            assert!(!it.danger);
+            assert!(!it.found);
+            assert!(!it.checked);
+            assert_eq!(it.keep, None);
+            assert_eq!(it.profile, Some(0));
+            assert_eq!(it.label(0), i18n::t(0, label_id));
+            assert_eq!(it.label(15), i18n::t(15, label_id));
+        }
+
+        let root_path = format!("{local}\\Roblox");
+        let root_idx = set
+            .items
+            .iter()
+            .position(|it| {
+                it.kind == Kind::Path && it.level == 3 && it.path.eq_ignore_ascii_case(&root_path)
+            })
+            .expect("missing Roblox root directory item");
+        let root = &set.items[root_idx];
+        assert_eq!(root.keep, Some("Plugins|Autosaves"));
+        assert_eq!(root.label(0), i18n::t(0, sid::ROOTDIR));
+
+        let child_idx = set
+            .items
+            .iter()
+            .position(|it| it.path.ends_with("\\OTAPatchBackups"))
+            .expect("missing OTA backups item");
+        let mut items = set.items.clone();
+        items[root_idx].found = true;
+        items[root_idx].checked = true;
+        items[child_idx].found = true;
+        items[child_idx].checked = true;
+        assert!(crate::scan::covered(&items, child_idx));
+
+        for it in &set.items {
+            assert!(!it.label(0).is_empty());
+            assert!(!it.label(15).is_empty());
+        }
+    }
+
+    fn test_profile(local: &str) -> Profile {
+        Profile {
+            dir: r"C:\Users\test".into(),
+            local: local.into(),
+            roam: r"C:\Users\test\AppData\Roaming".into(),
+            temp: r"C:\Users\test\AppData\Local\Temp".into(),
+            name: "test".into(),
+            sid: String::new(),
+            rpre: String::new(),
+            cpre: String::new(),
+            root: Root::Hkcu,
+            cur: true,
+        }
+    }
+
+    #[test]
+    fn store_package_discovery_splits_roblox_and_studio() {
+        let root = TempDir::new("items_store");
+        let packages = root.join("Packages");
+        let roblox = packages.join("ROBLOXCORPORATION.ROBLOX_55nm5eh3cm0pr");
+        let studio = packages.join("ROBLOXCORPORATION.ROBLOXSTUDIO_55nm5eh3cm0pr");
+        let other = packages.join("OtherPublisher.Other_abc");
+        for d in [&roblox, &studio, &other] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        testutil::write_file(&packages.join("ROBLOXCORPORATION.ROBLOX_file"), 10);
+
+        let p = test_profile(&root.str());
+        let prof = Some((0, &p));
+
+        let mut roblox_items = Vec::new();
+        add_store_packages(
+            &mut roblox_items,
+            prof,
+            "ROBLOXCORPORATION.ROBLOX_*",
+            sid::STORE,
+        );
+        assert_eq!(roblox_items.len(), 1);
+        let it = &roblox_items[0];
+        assert_eq!(it.kind, Kind::Store);
+        assert_eq!(it.level, 4);
+        assert!(!it.danger);
+        assert_eq!(it.path, roblox.to_string_lossy().into_owned());
+        assert_eq!(it.label(0), i18n::t(0, sid::STORE));
+
+        let mut studio_items = Vec::new();
+        add_store_packages(
+            &mut studio_items,
+            prof,
+            "ROBLOXCORPORATION.ROBLOXSTUDIO_*",
+            sid::STORE_STUDIO,
+        );
+        assert_eq!(studio_items.len(), 1);
+        let it = &studio_items[0];
+        assert_eq!(it.kind, Kind::Store);
+        assert_eq!(it.level, 4);
+        assert!(!it.danger);
+        assert_eq!(it.path, studio.to_string_lossy().into_owned());
+        assert_eq!(it.label(0), i18n::t(0, sid::STORE_STUDIO));
+    }
 }

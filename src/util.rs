@@ -111,6 +111,21 @@ mod tests {
         assert!(safe_path(
             r"C:\Users\bob\AppData\Local\Packages\ROBLOXCORPORATION.ROBLOX_abc"
         ));
+        assert!(safe_path(
+            r"C:\Users\bob\AppData\Local\Packages\ROBLOXCORPORATION.ROBLOXSTUDIO_abc"
+        ));
+        assert!(safe_path(
+            r"C:\Users\bob\AppData\Local\Roblox\OTAPatchBackups"
+        ));
+        assert!(safe_path(
+            r"C:\Users\bob\AppData\Local\Roblox\RobloxPlayerInstaller"
+        ));
+        assert!(safe_path(
+            r"C:\Users\bob\AppData\Local\Roblox\rbx-storage-sc"
+        ));
+        assert!(safe_path(
+            r"C:\Users\bob\AppData\Local\Roblox\tmp-capture-storage"
+        ));
         // The heuristic only looks at the last two path components and length >= 20.
         assert!(safe_path(r"C:\Users\john\Documents\Roblox"));
         assert!(!safe_path(r"C:\Users\john\Documents\Other"));

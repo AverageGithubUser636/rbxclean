@@ -109,6 +109,10 @@ mod tests {
         }
     }
 
+    fn plain(kind: Kind, path: &str) -> Item {
+        item(kind, path, None)
+    }
+
     #[test]
     fn child_of_checked_path_is_covered_unless_kept() {
         let root = item(
@@ -142,5 +146,114 @@ mod tests {
         let reg = item(Kind::Reg, r"C:\Users\bob\AppData\Local\Roblox\x", None);
         let items = vec![root, reg];
         assert!(!covered(&items, 1));
+    }
+
+    #[test]
+    fn scan_detects_paths_globs_old_versions_and_registry() {
+        use crate::testutil::{self, RegGuard, TempDir};
+
+        let root = TempDir::new("scan");
+        let roblox = root.join("Roblox");
+        testutil::write_file(&roblox.join("logs").join("direct.log"), 50);
+        testutil::write_file(&roblox.join("logs").join("sub").join("nested.log"), 70);
+        testutil::write_file(&roblox.join("Plugins").join("keep.lua"), 200);
+        testutil::write_file(&roblox.join("rbx-storage-sc").join("cache.dat"), 30);
+        testutil::write_file(&roblox.join("OTAPatchBackups").join("p.bin"), 40);
+        testutil::write_file(&roblox.join("GlobalBasicSettings_13.xml"), 11);
+        testutil::write_file(&roblox.join("GlobalBasicSettings_14.xml"), 22);
+        testutil::write_file(&roblox.join("Other.xml"), 33);
+        std::fs::create_dir_all(roblox.join("GlobalBasicSettings_dir.xml")).unwrap();
+        testutil::write_file(
+            &roblox
+                .join("Versions")
+                .join("version-old")
+                .join("RobloxPlayerBeta.exe"),
+            100,
+        );
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        testutil::write_file(
+            &roblox
+                .join("Versions")
+                .join("version-new")
+                .join("RobloxPlayerBeta.exe"),
+            200,
+        );
+
+        let rstr = roblox.to_string_lossy().into_owned();
+        let mut logs = plain(Kind::Path, &format!("{rstr}\\logs"));
+        logs.found = false;
+        logs.checked = true;
+        scan_items(std::slice::from_mut(&mut logs));
+        assert!(logs.found);
+        assert!(!logs.checked);
+        assert_eq!(logs.size, 120);
+
+        let mut file = plain(Kind::Path, &format!("{rstr}\\Other.xml"));
+        file.found = false;
+        scan_items(std::slice::from_mut(&mut file));
+        assert!(file.found);
+        assert_eq!(file.size, 33);
+
+        let mut kept = plain(Kind::Path, &rstr);
+        kept.keep = Some("Plugins");
+        kept.found = false;
+        scan_items(std::slice::from_mut(&mut kept));
+        assert!(kept.found);
+        // Everything under the Roblox dir except Plugins: logs 120 + cache 30 + backup 40
+        // + glob files 33 + other file 33 + version exes 300.
+        assert_eq!(kept.size, 556);
+
+        let mut glob = plain(Kind::Glob, &format!("{rstr}\\GlobalBasicSettings_*.xml"));
+        glob.found = false;
+        scan_items(std::slice::from_mut(&mut glob));
+        assert!(glob.found);
+        assert_eq!(glob.size, 33);
+
+        let mut oldver = plain(Kind::OldVer, &format!("{rstr}\\Versions"));
+        oldver.found = false;
+        scan_items(std::slice::from_mut(&mut oldver));
+        assert!(oldver.found);
+        assert_eq!(oldver.size, 100);
+
+        let mut missing = plain(Kind::Path, &root.join("DoesNotExist").to_string_lossy());
+        missing.found = false;
+        missing.checked = true;
+        missing.size = 999;
+        scan_items(std::slice::from_mut(&mut missing));
+        assert!(!missing.found);
+        assert!(!missing.checked);
+        assert_eq!(missing.size, 0);
+
+        let id = testutil::unique_id();
+        let base = format!("Software\\rbxclean_test_scan_{}", id);
+        let guard = RegGuard::new(Root::Hkcu, &base);
+        guard.create_sub("Key");
+        guard.set_sz(
+            "Run",
+            "RobloxTest",
+            r"C:\Users\bob\Roblox\RobloxPlayerBeta.exe",
+        );
+
+        let mut reg = plain(Kind::Reg, &format!("{base}\\Key"));
+        reg.found = false;
+        scan_items(std::slice::from_mut(&mut reg));
+        assert!(reg.found);
+
+        let mut reg_missing = plain(Kind::Reg, &format!("{base}\\Missing"));
+        reg_missing.found = true;
+        scan_items(std::slice::from_mut(&mut reg_missing));
+        assert!(!reg_missing.found);
+
+        let mut run = plain(Kind::Run, &format!("{base}\\Run"));
+        run.found = false;
+        run.run_value = Some("RobloxTest".into());
+        scan_items(std::slice::from_mut(&mut run));
+        assert!(run.found);
+
+        let mut run_missing = plain(Kind::Run, &format!("{base}\\Run"));
+        run_missing.found = true;
+        run_missing.run_value = Some("Missing".into());
+        scan_items(std::slice::from_mut(&mut run_missing));
+        assert!(!run_missing.found);
     }
 }

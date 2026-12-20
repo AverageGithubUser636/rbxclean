@@ -5,14 +5,14 @@
 <h1>Roblox Cleaner</h1>
 
 <p><b>Portable Roblox leftovers cleaner for Windows 10/11.</b><br>
-One ~95 KB <code>.exe</code>. No installer, no dependencies, no internet access.</p>
+One portable <code>.exe</code>. No installer, no dependencies, no internet access.</p>
 
 [![Latest release](https://img.shields.io/github/v/release/Sidoyman/rbxclean?style=flat-square)](https://github.com/Sidoyman/rbxclean/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Sidoyman/rbxclean/total?style=flat-square)](https://github.com/Sidoyman/rbxclean/releases)
 [![License: MIT](https://img.shields.io/github/license/Sidoyman/rbxclean?style=flat-square)](LICENSE)
 ![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=flat-square)
-![Size](https://img.shields.io/badge/size-~95%20KB-brightgreen?style=flat-square)
-![Languages](https://img.shields.io/badge/languages-11-blue?style=flat-square)
+![Size](https://img.shields.io/badge/size-~6%20MB-brightgreen?style=flat-square)
+![Languages](https://img.shields.io/badge/languages-16-blue?style=flat-square)
 
 **[⬇ Download](https://github.com/Sidoyman/rbxclean/releases/latest)** ·
 [Screenshots](#screenshots) ·
@@ -36,14 +36,14 @@ and removes only what you select.
 
 ## Features
 
-- **Four cleanup levels**, from light (cache and logs) to radical (Microsoft Store version and third-party launchers).
+- **Four cleanup levels**, from light (cache and logs) to radical (Microsoft Store packages and third-party launchers).
 - **Preview first:** every item is listed with its size; tick or untick items one by one.
 - **Your Studio work is protected:** plugins, autosaves and `Documents\Roblox` are never ticked automatically.
 - **All user profiles** mode for shared PCs (restarts itself as administrator on request).
 - **Registry and startup:** removes Roblox keys, protocol handlers, uninstall entries and `Run`/`Startup` entries.
 - **Bloxstrap / Fishstrap** support (level 4).
-- **11 languages**, picked from your Windows language and switchable in the window.
-- **Tiny and portable:** a single C/WinAPI executable, ~95 KB, nothing is installed, nothing is left behind except `rbxclean.log`.
+- **16 languages**, picked from your Windows language and switchable in the window.
+- **Portable:** a single `.exe`, nothing is installed, nothing is left behind except `rbxclean.log`.
 
 ## Screenshots
 
@@ -63,10 +63,10 @@ and removes only what you select.
 
 | Level | Removes |
 |:---:|---|
-| **1 Light** | Old client versions (the newest stays), client logs, downloads, resource cache, `Temp\Roblox`, crash dumps |
+| **1 Light** | Old client versions (the newest Player and Studio stay), client logs, downloads, resource caches (`rbx-storage`, `rbx-storage-sc`), update backups, installer leftovers, temporary capture storage, `Temp\Roblox`, crash dumps |
 | **2 Medium** | Level 1 + client local data, client and global settings |
 | **3 Full** | Level 2 + the whole Roblox folder (client, Studio, versions), registry keys (`ROBLOX Corporation`, `roblox*` protocols, uninstall entries), Start menu folder, desktop shortcuts, Startup shortcuts and `Run` entries; Program Files copies (needs administrator) |
-| **4 Radical** | Level 3 + Roblox from the Microsoft Store (package and data), Bloxstrap and Fishstrap and their startup shortcuts |
+| **4 Radical** | Level 3 + Roblox and Roblox Studio from the Microsoft Store (packages and data), Bloxstrap and Fishstrap and their startup shortcuts |
 
 Never ticked automatically, marked **YOUR DATA**: Studio plugins, Studio autosaves, `Documents\Roblox` (your places and projects).
 
@@ -91,7 +91,7 @@ Command line: `rbxclean.exe /all` starts in all-profiles mode.
 
 ## Languages
 
-English (default) · Русский · Polski · Deutsch · Español · Português (BR) · Français · Türkçe · 中文 · 日本語 · 한국어
+English (default) · Русский · Polski · Deutsch · Español · Português (BR) · Français · Türkçe · 中文 · 日本語 · 한국어 · Italiano · Nederlands · Українська · Čeština · Magyar
 
 The language follows your Windows display language and can be changed with the drop-down in the top-right corner.
 Translations have not been reviewed by native speakers, so corrections are very welcome (see [Contributing](#contributing)).
@@ -128,7 +128,7 @@ Other users' files and registry hives are protected by Windows. The program asks
 <details>
 <summary><b>Does it work with the Microsoft Store version, Bloxstrap and Fishstrap?</b></summary>
 
-Yes, at level 4. Bloxstrap/Fishstrap folders and startup shortcuts are covered. The Microsoft Store version has not been verified on a real system yet, and some less common paths are unconfirmed. Please [open an issue](https://github.com/Sidoyman/rbxclean/issues/new/choose) with the log if something is missed.
+Yes, at level 4. Bloxstrap/Fishstrap folders and startup shortcuts are covered. The Microsoft Store packages have not been verified on a real system yet, and some less common paths are unconfirmed. Please [open an issue](https://github.com/Sidoyman/rbxclean/issues/new/choose) with the log if something is missed.
 </details>
 
 <details>
@@ -151,7 +151,7 @@ The binary is written to `target/release/rbxclean.exe`. Since version 2.0.0 the 
 |---|---|
 | Run tests | `cargo test` |
 | Lint | `cargo clippy --all-targets -- -D warnings` |
-| Regenerate translations (`src/lang_table.rs`) | `python tools/genlang.py src/lang_table.rs 11` |
+| Regenerate translations (`src/lang_table.rs`) | `python tools/genlang.py src/lang_table.rs 16` |
 | Regenerate the icon | `python tools/mkicon.py` (needs Pillow) |
 
 ### Project layout
@@ -160,7 +160,7 @@ The binary is written to `target/release/rbxclean.exe`. Since version 2.0.0 the 
 src/main.rs        binary entry point
 src/lib.rs         window bootstrap and application start-up
 src/app.rs         GPUI interface (list, dialogs, progress)
-src/lang_table.rs  generated string table (11 languages)
+src/lang_table.rs  generated string table (16 languages)
 src/win.rs         Win32 API wrappers (registry, files, processes)
 src/items.rs       target definitions per cleanup level
 src/scan.rs        detection of existing traces

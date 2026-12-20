@@ -238,4 +238,91 @@ mod tests {
         assert_eq!(stats.failed, 0);
         fs::remove_dir_all(&d).unwrap();
     }
+
+    fn version_dir(root: &std::path::Path, name: &str, exe: Option<&str>, payload: usize) {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        if let Some(exe) = exe {
+            fs::write(dir.join(exe), vec![0u8; 10]).unwrap();
+        }
+        fs::write(dir.join("payload.bin"), vec![0u8; payload]).unwrap();
+    }
+
+    #[test]
+    fn old_versions_keeps_newest_player_and_studio_per_kind() {
+        let d = temp_dir("oldver");
+        let v = d.join("Versions");
+        fs::create_dir_all(&v).unwrap();
+        version_dir(&v, "version-old-player", Some("RobloxPlayerBeta.exe"), 100);
+        version_dir(&v, "version-old-studio", Some("RobloxStudioBeta.exe"), 200);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        version_dir(&v, "version-new-player", Some("RobloxPlayerBeta.exe"), 300);
+        version_dir(&v, "version-new-studio", Some("RobloxStudioBeta.exe"), 400);
+        version_dir(&v, "version-incomplete", None, 500);
+        fs::write(v.join("version-file"), b"not a directory").unwrap();
+
+        let vs = v.to_string_lossy().to_string();
+        let mut stats = DeleteStats::default();
+        let total = old_versions(&vs, false, &mut stats);
+        assert_eq!(total, (10 + 100) + (10 + 200));
+        assert_eq!(stats.failed, 0);
+        for name in [
+            "version-old-player",
+            "version-old-studio",
+            "version-new-player",
+            "version-new-studio",
+            "version-incomplete",
+        ] {
+            assert!(
+                v.join(name).is_dir(),
+                "{name} must still exist without delete"
+            );
+        }
+
+        let mut stats = DeleteStats::default();
+        let total = old_versions(&vs, true, &mut stats);
+        assert_eq!(total, (10 + 100) + (10 + 200));
+        assert_eq!(stats.failed, 0);
+        assert!(!v.join("version-old-player").exists());
+        assert!(!v.join("version-old-studio").exists());
+        assert!(v.join("version-new-player").exists());
+        assert!(v.join("version-new-studio").exists());
+        assert!(v.join("version-incomplete").exists());
+        assert!(v.join("version-file").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn sizing_and_deletion_do_not_follow_junctions() {
+        let d = temp_dir("junction");
+        let target = d.join("target");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("precious.txt"), vec![0u8; 123]).unwrap();
+        let parent = d.join("parent");
+        fs::create_dir_all(&parent).unwrap();
+        fs::write(parent.join("own.txt"), vec![0u8; 10]).unwrap();
+        let junction = parent.join("link");
+        let out = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "mklink /J failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let parent_str = parent.to_string_lossy().to_string();
+        assert_eq!(dir_size(&parent_str, None, true), 10);
+
+        let mut stats = DeleteStats::default();
+        del_tree(&parent_str, None, true, &mut stats);
+        assert_eq!(stats.failed, 0);
+        assert!(!parent.exists());
+        assert!(target.join("precious.txt").exists());
+        assert_eq!(fs::read(target.join("precious.txt")).unwrap().len(), 123);
+        fs::remove_dir_all(&d).unwrap();
+    }
 }

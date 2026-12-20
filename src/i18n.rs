@@ -90,7 +90,7 @@ pub fn tf(lang: usize, id: usize, args: &[Arg]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lang_table::{NLANG, NSTR};
+    use crate::lang_table::{NLANG, NSTR, sid};
 
     fn placeholders(s: &str) -> Vec<(u8, bool)> {
         let mut out = Vec::new();
@@ -110,12 +110,56 @@ mod tests {
     }
 
     #[test]
+    fn detect_lang_returns_a_valid_index() {
+        assert!(detect_lang() < NLANG);
+    }
+
+    #[test]
     fn table_shape_is_consistent() {
         assert_eq!(LANGS.len(), NLANG);
-        assert_eq!(NSTR, 66);
+        assert_eq!(NSTR, 71);
+        assert_eq!(NLANG, 16);
         assert_eq!(STRINGS.len(), NLANG);
         for row in &STRINGS {
             assert_eq!(row.len(), NSTR);
+        }
+    }
+
+    #[test]
+    fn languages_are_unique_and_include_the_new_ones() {
+        let codes: Vec<&str> = LANGS.iter().map(|l| l.code).collect();
+        assert_eq!(
+            codes,
+            [
+                "en", "ru", "pl", "de", "es", "pt", "fr", "tr", "zh", "ja", "ko", "it", "nl", "uk",
+                "cs", "hu"
+            ]
+        );
+        for (i, a) in LANGS.iter().enumerate() {
+            assert!(!a.name.trim().is_empty());
+            for b in LANGS.iter().skip(i + 1) {
+                assert_ne!(a.lang_id, b.lang_id);
+                assert_ne!(a.code, b.code);
+            }
+        }
+        assert_eq!(LANGS[11].name, "Italiano");
+        assert_eq!(LANGS[12].name, "Nederlands");
+        assert_eq!(LANGS[13].name, "Українська");
+        assert_eq!(LANGS[14].name, "Čeština");
+        assert_eq!(LANGS[15].name, "Magyar");
+    }
+
+    #[test]
+    fn every_string_is_non_empty() {
+        for (l, row) in STRINGS.iter().enumerate() {
+            for (id, s) in row.iter().enumerate() {
+                assert!(
+                    !s.trim().is_empty(),
+                    "empty string in {} at id {}",
+                    LANGS[l].code,
+                    id
+                );
+            }
         }
     }
 
@@ -148,5 +192,37 @@ mod tests {
         assert_eq!(fmt("A %1 B %1", &[Arg::S("x")]), "A x B x");
         assert_eq!(fmt("no args", &[]), "no args");
         assert_eq!(fmt("100% done", &[]), "100% done");
+        assert_eq!(
+            fmt(
+                "x %1 y %2 z %3 w %4",
+                &[Arg::S("1"), Arg::S("2"), Arg::S("3"), Arg::S("4")]
+            ),
+            "x 1 y 2 z 3 w 4"
+        );
+        // Missing arguments are rendered as empty strings, not literal placeholders.
+        assert_eq!(fmt("a %1 b %2", &[Arg::S("only")]), "a only b ");
+    }
+
+    #[test]
+    fn new_cleanup_strings_are_translated() {
+        for lang in 0..NLANG {
+            for id in [
+                sid::STORE_STUDIO,
+                sid::OTA_BACKUPS,
+                sid::INSTALLER_TMP,
+                sid::STORAGE_SC,
+                sid::CAPTURE_TMP,
+            ] {
+                assert!(!t(lang, id).trim().is_empty());
+            }
+        }
+        assert_eq!(
+            t(11, sid::OTA_BACKUPS),
+            "Backup degli aggiornamenti del client (OTAPatchBackups)"
+        );
+        assert_eq!(
+            t(15, sid::STORE_STUDIO),
+            "Roblox Studio a Microsoft Store-ból (csomag és adatok)"
+        );
     }
 }
