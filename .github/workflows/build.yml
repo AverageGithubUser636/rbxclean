@@ -68,10 +68,13 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          ls -l dist
+          ls -lR dist
+          EXE=$(find dist -name rbxclean.exe -print -quit)
+          SUMS=$(find dist -name SHA256SUMS -print -quit)
+          test -n "$EXE" && test -n "$SUMS"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/rbxclean.exe dist/SHA256SUMS --clobber
+            gh release upload "$TAG" "$EXE" "$SUMS" --clobber
           else
-            gh release create "$TAG" dist/rbxclean.exe dist/SHA256SUMS \
+            gh release create "$TAG" "$EXE" "$SUMS" \
               --title "rbxclean $TAG" --generate-notes
           fi
