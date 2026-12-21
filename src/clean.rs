@@ -102,7 +102,7 @@ fn clean_store(it: &Item, profiles: &[Profile], all: bool, stats: &mut DeleteSta
     }
 }
 
-/// Deletes all found & checked items of `items`. `status` receives progress lines for the UI.
+/// Deletes all found & checked items of `items`, reporting status lines to `status`.
 pub fn clean_all(
     items: &[Item],
     profiles: &[Profile],
@@ -111,9 +111,23 @@ pub fn clean_all(
     exe_dir: &str,
     status: &mut dyn FnMut(&str),
 ) -> DeleteStats {
-    clean_impl(items, profiles, lang, all, exe_dir, true, status)
+    clean_all_with_progress(items, profiles, lang, all, exe_dir, status, &mut |_, _| {})
 }
 
+/// Like [`clean_all`], additionally reporting `(done, total)` after each selected item.
+pub fn clean_all_with_progress(
+    items: &[Item],
+    profiles: &[Profile],
+    lang: usize,
+    all: bool,
+    exe_dir: &str,
+    status: &mut dyn FnMut(&str),
+    progress: &mut dyn FnMut(usize, usize),
+) -> DeleteStats {
+    clean_impl(items, profiles, lang, all, exe_dir, true, status, progress)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn clean_impl(
     items: &[Item],
     profiles: &[Profile],
@@ -122,11 +136,15 @@ fn clean_impl(
     exe_dir: &str,
     kill_processes: bool,
     status: &mut dyn FnMut(&str),
+    progress: &mut dyn FnMut(usize, usize),
 ) -> DeleteStats {
     let mut logger = Logger::new();
     logger.open(exe_dir);
     logger.log("=== cleanup ===");
     let mut stats = DeleteStats::default();
+    let total = items.iter().filter(|it| it.found && it.checked).count();
+    let mut done = 0usize;
+    progress(0, total);
 
     status(i18n::t(lang, sid::CLOSING));
     if kill_processes {
@@ -167,26 +185,25 @@ fn clean_impl(
                 }
             }
             Kind::Path => {
-                let Some(attrs) = win::path_attrs(&it.path) else {
-                    continue;
-                };
-                if !util::safe_path(&it.path) {
-                    logger.log("  refused: path failed the safety check");
-                    continue;
-                }
-                if attrs & win::ATTR_REPARSE_POINT != 0 {
-                    if attrs & win::ATTR_DIRECTORY != 0 {
-                        let _ = win::remove_dir_raw(&it.path);
+                if let Some(attrs) = win::path_attrs(&it.path) {
+                    if !util::safe_path(&it.path) {
+                        logger.log("  refused: path failed the safety check");
+                    } else if attrs & win::ATTR_REPARSE_POINT != 0 {
+                        if attrs & win::ATTR_DIRECTORY != 0 {
+                            let _ = win::remove_dir_raw(&it.path);
+                        } else {
+                            fsops::del_file(&it.path, &mut stats);
+                        }
+                    } else if attrs & win::ATTR_DIRECTORY != 0 {
+                        fsops::del_tree(&it.path, it.keep, true, &mut stats);
                     } else {
                         fsops::del_file(&it.path, &mut stats);
                     }
-                } else if attrs & win::ATTR_DIRECTORY != 0 {
-                    fsops::del_tree(&it.path, it.keep, true, &mut stats);
-                } else {
-                    fsops::del_file(&it.path, &mut stats);
                 }
             }
         }
+        done += 1;
+        progress(done, total);
     }
     logger.log(&format!(
         "=== done: failed {}, pending reboot {} ===",
@@ -245,8 +262,56 @@ mod tests {
     ) -> (DeleteStats, Vec<String>) {
         let mut statuses = Vec::new();
         let mut cb = |line: &str| statuses.push(line.to_string());
-        let stats = clean_impl(items, profiles, 0, all, exe_dir, false, &mut cb);
+        let stats = clean_impl(
+            items,
+            profiles,
+            0,
+            all,
+            exe_dir,
+            false,
+            &mut cb,
+            &mut |_, _| {},
+        );
         (stats, statuses)
+    }
+
+    #[test]
+    fn clean_progress_reports_each_selected_item() {
+        let root = TempDir::new("clean_progress");
+        let roblox = root.join("Roblox");
+        let rstr = roblox.to_string_lossy().into_owned();
+        testutil::write_file(&roblox.join("logs").join("a.log"), 10);
+        testutil::write_file(&roblox.join("Downloads").join("b.bin"), 20);
+        testutil::write_file(&roblox.join("rbx-storage").join("c.bin"), 30);
+        let mut unchecked = item(Kind::Path, &format!("{rstr}\\Unchecked"));
+        unchecked.checked = false;
+        let missing = item(Kind::Path, &format!("{rstr}\\already-gone"));
+        let items = vec![
+            item(Kind::Path, &format!("{rstr}\\logs")),
+            item(Kind::Path, &format!("{rstr}\\Downloads")),
+            item(Kind::Path, &format!("{rstr}\\rbx-storage")),
+            unchecked,
+            missing,
+        ];
+
+        let exe = TempDir::new("clean_progress_exe");
+        let mut progress = Vec::new();
+        let stats = clean_impl(
+            &items,
+            &[],
+            0,
+            false,
+            &exe.str(),
+            false,
+            &mut |_| {},
+            &mut |done, total| progress.push((done, total)),
+        );
+
+        assert_eq!(stats.failed, 0);
+        assert_eq!(progress, vec![(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)]);
+        assert!(!roblox.join("logs").exists());
+        assert!(!roblox.join("Downloads").exists());
+        assert!(!roblox.join("rbx-storage").exists());
     }
 
     #[test]

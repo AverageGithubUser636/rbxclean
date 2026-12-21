@@ -52,8 +52,15 @@ fn scan_one(it: &mut Item) {
 }
 
 pub fn scan_items(items: &mut [Item]) {
-    for it in items.iter_mut() {
+    scan_items_with_progress(items, &mut |_, _| {});
+}
+
+/// Scans every item and reports `(done, total)` after each item.
+pub fn scan_items_with_progress(items: &mut [Item], progress: &mut dyn FnMut(usize, usize)) {
+    let total = items.len();
+    for (i, it) in items.iter_mut().enumerate() {
         scan_one(it);
+        progress(i + 1, total);
     }
 }
 
@@ -255,5 +262,18 @@ mod tests {
         run_missing.run_value = Some("Missing".into());
         scan_items(std::slice::from_mut(&mut run_missing));
         assert!(!run_missing.found);
+    }
+
+    #[test]
+    fn scan_progress_reports_every_item_and_completion() {
+        let mut items = vec![
+            plain(Kind::Path, r"C:\rbxclean_progress_missing_a"),
+            plain(Kind::Glob, r"C:\rbxclean_progress_missing_*.tmp"),
+            plain(Kind::Reg, r"Software\rbxclean_progress_missing_b"),
+        ];
+        let mut events = Vec::new();
+        scan_items_with_progress(&mut items, &mut |done, total| events.push((done, total)));
+        assert_eq!(events, vec![(1, 3), (2, 3), (3, 3)]);
+        assert!(items.iter().all(|it| !it.found));
     }
 }

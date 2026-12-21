@@ -1,13 +1,16 @@
 //! GPUI front-end: target list, level/language pickers, cleanup and dialogs.
 
 use std::ops::Range;
+use std::sync::Arc;
+use std::time::Duration;
 
 use futures::StreamExt as _;
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, PromptButton, PromptLevel, Render, Stateful, Styled, Window,
-    anchored, deferred, div, point, px, rgb, uniform_list,
+    Anchor, Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight,
+    Image, ImageFormat, InteractiveElement, IntoElement, ObjectFit, ParentElement, PromptButton,
+    PromptLevel, Render, Stateful, Styled, Window, anchored, deferred, div, img, point, px,
+    relative, rgb, uniform_list,
 };
 
 use crate::clean;
@@ -36,6 +39,12 @@ enum Menu {
     Lang,
 }
 
+/// Messages emitted by the background cleanup task.
+enum CleanEvent {
+    Status(String),
+    Progress(usize, usize),
+}
+
 pub struct CleanerApp {
     lang: usize,
     /// Currently selected level, 1..=4.
@@ -51,6 +60,14 @@ pub struct CleanerApp {
     open_menu: Option<Menu>,
     exe_path: String,
     exe_dir: String,
+    /// Startup splash, shown until the minimum duration elapsed and the first scan finished.
+    splash_visible: bool,
+    splash_min_elapsed: bool,
+    splash_scan_done: bool,
+    splash_progress: Option<(usize, usize)>,
+    /// Fractional progress of the current scan/cleanup work, if known.
+    work_progress: Option<(usize, usize)>,
+    icon: Arc<Image>,
 }
 
 impl CleanerApp {
@@ -68,6 +85,15 @@ impl CleanerApp {
             open_menu: None,
             exe_path,
             exe_dir,
+            splash_visible: true,
+            splash_min_elapsed: false,
+            splash_scan_done: false,
+            splash_progress: None,
+            work_progress: None,
+            icon: Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                include_bytes!("../assets/icon.png").to_vec(),
+            )),
         }
     }
 
@@ -82,18 +108,54 @@ impl CleanerApp {
         self.visible.clear();
         self.count = 0;
         self.total_size = 0;
+        self.work_progress = None;
+        self.splash_progress = None;
         self.status = i18n::t(self.lang, sid::SCANNING).to_string();
         cx.notify();
 
+        if self.splash_visible && !self.splash_min_elapsed {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(900))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.splash_min_elapsed = true;
+                    this.maybe_finish_splash(cx);
+                });
+            })
+            .detach();
+        }
+
         let all = self.all_profiles;
+        let (progress_tx, mut progress_rx) = futures::channel::mpsc::unbounded::<(usize, usize)>();
         let bg = cx.background_executor().spawn(async move {
             let mut set = items::build_targets(all);
-            scan::scan_items(&mut set.items);
+            let total = set.items.len();
+            let _ = progress_tx.unbounded_send((0, total));
+            {
+                let mut report = |done: usize, total: usize| {
+                    let _ = progress_tx.unbounded_send((done, total));
+                };
+                scan::scan_items_with_progress(&mut set.items, &mut report);
+            }
             set
         });
 
         cx.spawn_in(window, async move |this, cx| {
+            while let Some((done, total)) = progress_rx.next().await {
+                if this
+                    .update(cx, |this, cx| {
+                        this.splash_progress = Some((done, total));
+                        this.work_progress = Some((done, total));
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
             let mut set = bg.await;
+            let scan_total = set.items.len();
             let _ = this.update(cx, |this, cx| {
                 let sel = this.level;
                 for it in set.items.iter_mut() {
@@ -110,6 +172,9 @@ impl CleanerApp {
                 let empty = this.visible.is_empty();
                 this.target = Some(set);
                 this.busy = false;
+                this.work_progress = None;
+                this.splash_scan_done = true;
+                this.splash_progress = Some((scan_total, scan_total));
                 if empty {
                     this.count = 0;
                     this.total_size = 0;
@@ -117,10 +182,23 @@ impl CleanerApp {
                 } else {
                     this.refresh_totals();
                 }
+                this.maybe_finish_splash(cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn maybe_finish_splash(&mut self, cx: &mut Context<Self>) {
+        if splash_can_close(
+            self.splash_visible,
+            self.splash_min_elapsed,
+            self.splash_scan_done,
+        ) {
+            self.splash_visible = false;
+            self.splash_progress = None;
+            cx.notify();
+        }
     }
 
     fn refresh_totals(&mut self) {
@@ -220,6 +298,7 @@ impl CleanerApp {
         }
         self.open_menu = None;
         self.busy = true;
+        self.work_progress = None;
         cx.notify();
         let bg = cx
             .background_executor()
@@ -302,6 +381,7 @@ impl CleanerApp {
             .unwrap_or_default();
         let all = self.all_profiles;
         let exe_dir = self.exe_dir.clone();
+        let clean_total = items.len();
         let receiver = window.prompt(PromptLevel::Warning, &msg, None, &yes_no(), cx);
 
         cx.spawn_in(window, async move |this, cx| {
@@ -312,33 +392,49 @@ impl CleanerApp {
                 .update(cx, |this, cx| {
                     this.busy = true;
                     this.status = i18n::t(this.lang, sid::CLOSING).to_string();
+                    this.work_progress = Some((0, clean_total));
                     cx.notify();
                 })
                 .is_err()
             {
                 return;
             }
-            let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
+            let (tx, mut rx) = futures::channel::mpsc::unbounded::<CleanEvent>();
             let bg = cx.background_executor().spawn(async move {
-                let events = tx;
-                clean::clean_all(&items, &profiles, lang, all, &exe_dir, &mut |line| {
-                    let _ = events.unbounded_send(line.to_string());
-                })
+                let status_tx = tx.clone();
+                let progress_tx = tx;
+                clean::clean_all_with_progress(
+                    &items,
+                    &profiles,
+                    lang,
+                    all,
+                    &exe_dir,
+                    &mut |line| {
+                        let _ = status_tx.unbounded_send(CleanEvent::Status(line.to_string()));
+                    },
+                    &mut |done, total| {
+                        let _ = progress_tx.unbounded_send(CleanEvent::Progress(done, total));
+                    },
+                )
             });
-            while let Some(line) = rx.next().await {
-                if this
-                    .update(cx, |this, cx| {
-                        this.status = line;
-                        cx.notify();
-                    })
-                    .is_err()
-                {
+            while let Some(event) = rx.next().await {
+                let res = this.update(cx, |this, cx| {
+                    match event {
+                        CleanEvent::Status(line) => this.status = line,
+                        CleanEvent::Progress(done, total) => {
+                            this.work_progress = Some((done, total));
+                        }
+                    }
+                    cx.notify();
+                });
+                if res.is_err() {
                     return;
                 }
             }
             let stats = bg.await;
             let msg = match this.update(cx, |this, cx| {
                 this.busy = false;
+                this.work_progress = None;
                 let sz = util::fmt_size(this.total_size, this.lang);
                 let note = if stats.failed > 0 {
                     i18n::t(this.lang, sid::DONE_BUSY)
@@ -369,6 +465,77 @@ impl CleanerApp {
             });
         })
         .detach();
+    }
+
+    fn render_splash(&self) -> AnyElement {
+        let fraction = if self.splash_scan_done {
+            Some(1.0)
+        } else {
+            self.splash_progress.and_then(|(done, total)| {
+                if done > 0 {
+                    progress_fraction(done, total)
+                } else {
+                    None
+                }
+            })
+        };
+        let bar = div()
+            .relative()
+            .w(px(320.))
+            .h(px(6.))
+            .rounded_full()
+            .bg(rgb(0xe3e5e8))
+            .overflow_hidden()
+            .child(progress_fill("splash-bar", fraction));
+
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(C_BG))
+            .text_color(rgb(C_TEXT))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .w(px(430.))
+                    .px(px(28.))
+                    .py(px(36.))
+                    .gap(px(10.))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(C_BORDER))
+                    .bg(rgb(C_PANEL))
+                    .shadow_lg()
+                    .child(
+                        img(self.icon.clone())
+                            .w(px(104.))
+                            .h(px(104.))
+                            .object_fit(ObjectFit::Contain),
+                    )
+                    .child(
+                        div()
+                            .text_2xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Roblox Cleaner"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(C_MUTED))
+                            .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                    )
+                    .child(div().mt(px(14.)).child(bar))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(C_MUTED))
+                            .child(i18n::t(self.lang, sid::SCANNING).to_string()),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_menu(&self, kind: Menu, cx: &mut Context<Self>) -> AnyElement {
@@ -486,6 +653,40 @@ fn yes_no() -> [PromptButton; 2] {
     [PromptButton::ok("Yes"), PromptButton::cancel("No")]
 }
 
+fn splash_can_close(visible: bool, min_elapsed: bool, scan_done: bool) -> bool {
+    visible && min_elapsed && scan_done
+}
+
+fn progress_fraction(done: usize, total: usize) -> Option<f32> {
+    (total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0))
+}
+
+/// Builds a progress fill: a determinate width or a looping indeterminate segment.
+fn progress_fill(id: &'static str, fraction: Option<f32>) -> AnyElement {
+    match fraction {
+        Some(fraction) => div()
+            .h_full()
+            .rounded_full()
+            .bg(rgb(C_ACCENT))
+            .w(relative(fraction.clamp(0.0, 1.0)))
+            .into_any_element(),
+        None => div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .h_full()
+            .w(relative(0.3))
+            .rounded_full()
+            .bg(rgb(C_ACCENT))
+            .with_animation(
+                id,
+                Animation::new(Duration::from_millis(1100)).repeat(),
+                |el, t| el.left(relative(t * 0.7)),
+            )
+            .into_any_element(),
+    }
+}
+
 /// Registers the close guard (busy => show a message instead of closing) and hive cleanup on quit.
 pub fn install_hooks(window: &mut Window, cx: &mut App, entity: &Entity<CleanerApp>) {
     let weak = entity.downgrade();
@@ -523,6 +724,9 @@ pub fn install_hooks(window: &mut Window, cx: &mut App, entity: &Entity<CleanerA
 
 impl Render for CleanerApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.splash_visible {
+            return self.render_splash();
+        }
         let lang = self.lang;
         let busy = self.busy;
         let count = self.visible.len();
@@ -861,6 +1065,39 @@ impl Render for CleanerApp {
                     .child(self.status.clone()),
             );
 
+        let work_fraction = self
+            .work_progress
+            .and_then(|(done, total)| progress_fraction(done, total));
+        let work_pct = work_fraction
+            .map(|f| format!("{}%", (f * 100.0).round() as u32))
+            .unwrap_or_else(|| "…".to_string());
+        let work_bar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .h(px(18.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .h(px(6.))
+                    .rounded_full()
+                    .bg(rgb(0xe3e5e8))
+                    .overflow_hidden()
+                    .child(progress_fill("work-bar", work_fraction)),
+            )
+            .child(
+                div()
+                    .w(px(42.))
+                    .flex_shrink_0()
+                    .text_sm()
+                    .text_right()
+                    .text_color(rgb(C_MUTED))
+                    .child(work_pct),
+            );
+
         let scan_btn = self.render_button(
             "btn-scan",
             i18n::t(lang, sid::BTN_SCAN).to_string(),
@@ -909,7 +1146,33 @@ impl Render for CleanerApp {
             .child(top_row)
             .child(all_row)
             .child(table)
+            .when(busy, |d| d.child(work_bar))
             .child(status_line)
             .child(buttons)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splash_closes_only_when_scan_and_minimum_time_finished() {
+        assert!(!splash_can_close(true, false, false));
+        assert!(!splash_can_close(true, true, false));
+        assert!(!splash_can_close(true, false, true));
+        assert!(splash_can_close(true, true, true));
+        assert!(!splash_can_close(false, true, true));
+    }
+
+    #[test]
+    fn progress_fraction_handles_empty_and_out_of_range_values() {
+        assert_eq!(progress_fraction(0, 0), None);
+        assert_eq!(progress_fraction(5, 0), None);
+        assert_eq!(progress_fraction(0, 4), Some(0.0));
+        assert_eq!(progress_fraction(2, 4), Some(0.5));
+        assert_eq!(progress_fraction(4, 4), Some(1.0));
+        assert_eq!(progress_fraction(9, 4), Some(1.0));
     }
 }

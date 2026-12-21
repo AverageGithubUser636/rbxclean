@@ -67,6 +67,7 @@ Roblox Cleaner finds those leftovers, shows each one with its size **before** an
 - **All user profiles** — clean every account on a shared PC; administrator rights are requested on demand.
 - **Registry and startup** — removes Roblox keys, protocol handlers, uninstall entries and `Run`/`Startup` entries.
 - **Bloxstrap and Fishstrap** — detected and cleaned at level 4.
+- **Splash and live progress** — a start-up splash with a loading bar, plus a work bar during scans and cleanup.
 - **16 languages** — picked from your Windows language and switchable in the window.
 - **Portable** — a single `.exe`; nothing is installed and only `rbxclean.log` is left behind.
 
