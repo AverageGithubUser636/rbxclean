@@ -2,9 +2,16 @@
 
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_SUCCESS, FILETIME, GetLastError, HANDLE, HWND, WAIT_TIMEOUT,
+    CloseHandle, ERROR_SUCCESS, FILETIME, GENERIC_WRITE, GetLastError, HANDLE, HWND, WAIT_TIMEOUT,
+};
+use windows::Win32::Networking::WinHttp::{
+    INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
+    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
 };
 use windows::Win32::Security::{
     AdjustTokenPrivileges, GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
@@ -12,20 +19,27 @@ use windows::Win32::Security::{
     TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation,
 };
 use windows::Win32::Storage::FileSystem::{
-    DeleteFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-    FIND_FIRST_EX_FLAGS, FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic,
-    FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, GetFileAttributesExW,
-    GetFileAttributesW, GetFileExInfoStandard, INVALID_FILE_ATTRIBUTES,
-    MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, RemoveDirectoryW, SetFileAttributesW,
-    WIN32_FILE_ATTRIBUTE_DATA, WIN32_FIND_DATAW,
+    CreateFileW, DeleteFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_CHAR,
+    FILE_TYPE_DISK, FILE_TYPE_PIPE, FIND_FIRST_EX_FLAGS, FIND_FIRST_EX_LARGE_FETCH, FindClose,
+    FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, GetFileAttributesExW,
+    GetFileAttributesW, GetFileExInfoStandard, GetFileType, INVALID_FILE_ATTRIBUTES,
+    MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, OPEN_EXISTING, RemoveDirectoryW, SetFileAttributesW,
+    WIN32_FILE_ATTRIBUTE_DATA, WIN32_FIND_DATAW, WriteFile,
+};
+use windows::Win32::System::Console::{
+    ATTACH_PARENT_PROCESS, AttachConsole, CONSOLE_MODE, GetConsoleMode, GetStdHandle,
+    STD_ERROR_HANDLE, STD_HANDLE, STD_OUTPUT_HANDLE, WriteConsoleW,
 };
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, REG_EXPAND_SZ, REG_SZ,
-    REG_VALUE_TYPE, RegCloseKey, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW,
-    RegLoadKeyW, RegOpenKeyExW, RegQueryValueExW, RegUnLoadKeyW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_ALL_ACCESS, KEY_READ,
+    REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW,
+    RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegLoadKeyW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW, RegUnLoadKeyW,
 };
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::OpenProcessToken;
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateProcessW, GetCurrentProcess, GetExitCodeProcess, PROCESS_INFORMATION,
@@ -61,6 +75,23 @@ impl Root {
             Root::Hkcu => HKEY_CURRENT_USER,
             Root::Hku => HKEY_USERS,
             Root::Hklm => HKEY_LOCAL_MACHINE,
+        }
+    }
+
+    pub fn code(self) -> u8 {
+        match self {
+            Root::Hkcu => 0,
+            Root::Hku => 1,
+            Root::Hklm => 2,
+        }
+    }
+
+    pub fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Root::Hkcu),
+            1 => Some(Root::Hku),
+            2 => Some(Root::Hklm),
+            _ => None,
         }
     }
 }
@@ -237,6 +268,56 @@ pub fn reg_enum_values(key: HKEY) -> Vec<RegValue> {
         index += 1;
     }
     out
+}
+
+pub fn reg_create_key(root: Root, sub: &str) -> Option<RegKey> {
+    let w = to_wide(sub);
+    let mut h = HKEY::default();
+    let err = unsafe {
+        RegCreateKeyExW(
+            root.hkey(),
+            PCWSTR(w.as_ptr()),
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_ALL_ACCESS,
+            None,
+            &mut h,
+            None,
+        )
+    };
+    if err == ERROR_SUCCESS {
+        Some(RegKey(h))
+    } else {
+        None
+    }
+}
+
+pub fn reg_set_raw(key: HKEY, name: &str, ty: REG_VALUE_TYPE, data: &[u8]) -> bool {
+    let w = to_wide(name);
+    let err = unsafe { RegSetValueExW(key, PCWSTR(w.as_ptr()), None, ty, Some(data)) };
+    err == ERROR_SUCCESS
+}
+
+/// Writes a REG_SZ value (UTF-16, null-terminated).
+pub fn reg_set_string(root: Root, sub: &str, name: &str, data: &str) -> bool {
+    let Some(key) = reg_create_key(root, sub) else {
+        return false;
+    };
+    let bytes: Vec<u8> = data
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    reg_set_raw(key.raw(), name, REG_SZ, &bytes)
+}
+
+/// Local time as `(year, month, day, hour, minute, second)`.
+pub fn local_time() -> (u16, u16, u16, u16, u16, u16) {
+    let st = unsafe { GetLocalTime() };
+    (
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+    )
 }
 
 pub fn reg_delete_tree(root: Root, sub: &str) -> bool {
@@ -477,6 +558,23 @@ fn enable_priv(name: PCWSTR) {
     }
 }
 
+/// Opens a file, folder or URL with the default shell handler.
+pub fn shell_open_path(target: &str) -> bool {
+    let op = to_wide("open");
+    let f = to_wide(target);
+    let h = unsafe {
+        ShellExecuteW(
+            None::<HWND>,
+            PCWSTR(op.as_ptr()),
+            PCWSTR(f.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    h.0 as isize > 32
+}
+
 /// ShellExecuteW("runas", file, params, dir). True if the shell started the elevated process.
 pub fn shell_execute_runas(file: &str, params: &str, dir: &str) -> bool {
     let op = to_wide("runas");
@@ -534,4 +632,221 @@ pub fn create_process_wait(cmd: &str, timeout_ms: u32) -> u32 {
         let _ = CloseHandle(pi.hThread);
     }
     ec
+}
+
+struct WinHttpHandle(*mut c_void);
+
+impl Drop for WinHttpHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = WinHttpCloseHandle(self.0);
+        }
+    }
+}
+
+/// Fetches an `https://` URL with WinHTTP and returns the body as UTF-8 (max 512 KiB).
+/// `headers` are CRLF-separated header lines without a trailing CRLF. Never panics.
+pub fn http_get(url: &str, headers: &str, timeout_ms: i32) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if host.is_empty() || host.contains('@') || host.contains(' ') {
+        return None;
+    }
+    let agent = to_wide("rbxclean");
+    let host_w = to_wide(host);
+    let verb = to_wide("GET");
+    let path_w = to_wide(path);
+    let mut headers_w: Vec<u16> = headers.encode_utf16().collect();
+    if !headers.is_empty() {
+        headers_w.extend("\r\n".encode_utf16());
+    }
+    unsafe {
+        let session = WinHttpOpen(
+            PCWSTR(agent.as_ptr()),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        );
+        if session.is_null() {
+            return None;
+        }
+        let session = WinHttpHandle(session);
+        let _ = WinHttpSetTimeouts(session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+        let connect = WinHttpConnect(
+            session.0,
+            PCWSTR(host_w.as_ptr()),
+            INTERNET_DEFAULT_HTTPS_PORT,
+            0,
+        );
+        if connect.is_null() {
+            return None;
+        }
+        let connect = WinHttpHandle(connect);
+        let request = WinHttpOpenRequest(
+            connect.0,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        );
+        if request.is_null() {
+            return None;
+        }
+        let request = WinHttpHandle(request);
+        let hdr = if headers_w.is_empty() {
+            None
+        } else {
+            Some(&headers_w[..])
+        };
+        WinHttpSendRequest(request.0, hdr, None, 0, 0, 0).ok()?;
+        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).ok()?;
+        let mut status = 0u32;
+        let mut len = size_of::<u32>() as u32;
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status as *mut u32 as *mut c_void),
+            &mut len,
+            std::ptr::null_mut(),
+        )
+        .ok()?;
+        if status != 200 {
+            return None;
+        }
+        let mut body = Vec::new();
+        loop {
+            let mut avail = 0u32;
+            WinHttpQueryDataAvailable(request.0, &mut avail).ok()?;
+            if avail == 0 {
+                break;
+            }
+            let mut buf = [0u8; 8192];
+            let mut read = 0u32;
+            WinHttpReadData(
+                request.0,
+                buf.as_mut_ptr() as *mut c_void,
+                buf.len() as u32,
+                &mut read,
+            )
+            .ok()?;
+            if read == 0 {
+                break;
+            }
+            body.extend_from_slice(&buf[..read as usize]);
+            if body.len() > 512 * 1024 {
+                return None;
+            }
+        }
+        Some(String::from_utf8_lossy(&body).into_owned())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ConsoleTarget {
+    Console(isize),
+    Stream(isize),
+    None,
+}
+
+static ATTACHED_CONSOLE: OnceLock<Option<isize>> = OnceLock::new();
+
+fn attached_console() -> Option<isize> {
+    *ATTACHED_CONSOLE.get_or_init(|| unsafe {
+        if AttachConsole(ATTACH_PARENT_PROCESS).is_err() {
+            return None;
+        }
+        let console = to_wide("CONOUT$");
+        let h = CreateFileW(
+            PCWSTR(console.as_ptr()),
+            GENERIC_WRITE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+        .ok()?;
+        if h.is_invalid() {
+            None
+        } else {
+            Some(h.0 as isize)
+        }
+    })
+}
+
+fn detect_console(std_id: u32) -> ConsoleTarget {
+    unsafe {
+        if let Ok(h) = GetStdHandle(STD_HANDLE(std_id))
+            && !h.is_invalid()
+        {
+            let ft = GetFileType(h);
+            if ft == FILE_TYPE_CHAR {
+                let mut mode = CONSOLE_MODE(0);
+                if GetConsoleMode(h, &mut mode).is_ok() {
+                    return ConsoleTarget::Console(h.0 as isize);
+                }
+            } else if ft == FILE_TYPE_PIPE || ft == FILE_TYPE_DISK {
+                return ConsoleTarget::Stream(h.0 as isize);
+            }
+        }
+    }
+    match attached_console() {
+        Some(raw) => ConsoleTarget::Console(raw),
+        None => ConsoleTarget::None,
+    }
+}
+
+fn write_console_target(target: ConsoleTarget, s: &str) {
+    match target {
+        ConsoleTarget::Console(raw) => {
+            let h = HANDLE(raw as *mut c_void);
+            let wide: Vec<u16> = s.encode_utf16().collect();
+            let mut off = 0usize;
+            while off < wide.len() {
+                let end = (off + 8192).min(wide.len());
+                let mut written = 0u32;
+                let res = unsafe { WriteConsoleW(h, &wide[off..end], Some(&mut written), None) };
+                if res.is_err() || written == 0 {
+                    break;
+                }
+                off += written as usize;
+            }
+        }
+        ConsoleTarget::Stream(raw) => {
+            let h = HANDLE(raw as *mut c_void);
+            let mut bytes = s.as_bytes();
+            while !bytes.is_empty() {
+                let mut written = 0u32;
+                let res = unsafe { WriteFile(h, Some(bytes), Some(&mut written), None) };
+                if res.is_err() || written == 0 {
+                    break;
+                }
+                bytes = &bytes[written as usize..];
+            }
+        }
+        ConsoleTarget::None => {}
+    }
+}
+
+/// Writes UTF-8 text to stdout: console via WriteConsoleW, otherwise via WriteFile
+/// (pipes/files). For a GUI-subsystem process launched without redirection it attaches
+/// to the parent console on first use.
+pub fn console_write(s: &str) {
+    static OUT: OnceLock<ConsoleTarget> = OnceLock::new();
+    let target = *OUT.get_or_init(|| detect_console(STD_OUTPUT_HANDLE.0));
+    write_console_target(target, s);
+}
+
+/// Like [`console_write`], but for stderr.
+pub fn console_write_err(s: &str) {
+    static ERR: OnceLock<ConsoleTarget> = OnceLock::new();
+    let target = *ERR.get_or_init(|| detect_console(STD_ERROR_HANDLE.0));
+    write_console_target(target, s);
 }

@@ -1,6 +1,6 @@
 [package]
 name = "rbxclean"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2024"
 description = "Portable utility to clean up Roblox traces (Rust + GPUI rewrite)"
 license = "MIT"
@@ -26,6 +26,8 @@ features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Environment",
     "Win32_System_LibraryLoader",
+    "Win32_Networking_WinHttp",
+    "Win32_System_Console",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

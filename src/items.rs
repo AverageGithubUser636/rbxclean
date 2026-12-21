@@ -83,6 +83,8 @@ pub struct Item {
     /// Full path, glob mask, or registry key path.
     pub path: String,
     pub size: u64,
+    /// Number of files discovered by the last scan (for detailed progress/reports).
+    pub files: u64,
     pub root: Root,
     /// For `Kind::Run`: the name of the registry value to delete.
     pub run_value: Option<String>,
@@ -147,6 +149,7 @@ fn add(
         keep,
         path,
         size: 0,
+        files: 0,
         root,
         run_value: None,
         profile: prof.map(|(i, _)| i),
@@ -269,6 +272,7 @@ fn add_run(
             keep: None,
             path: path.clone(),
             size: 0,
+            files: 0,
             root,
             run_value: Some(v.name),
             profile,

@@ -10,10 +10,20 @@ pub struct DeleteStats {
     pub pending: u32,
 }
 
-/// Total size of files under `dir`. Does not follow reparse points (symlinks/junctions).
-pub fn dir_size(dir: &str, keep: Option<&str>, top: bool) -> u64 {
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SizeWalk {
+    pub bytes: u64,
+    pub files: u64,
+}
+
+fn walk_size(
+    dir: &str,
+    keep: Option<&str>,
+    top: bool,
+    walk: &mut SizeWalk,
+    on_progress: &mut dyn FnMut(u64, u64),
+) {
     let pat = format!("{dir}\\*");
-    let mut total = 0u64;
     for e in win::find_files(&pat, true) {
         if e.name == "." || e.name == ".." {
             continue;
@@ -25,12 +35,36 @@ pub fn dir_size(dir: &str, keep: Option<&str>, top: bool) -> u64 {
             continue;
         }
         if e.is_dir() {
-            total += dir_size(&format!("{dir}\\{}", e.name), None, false);
+            walk_size(
+                &format!("{dir}\\{}", e.name),
+                None,
+                false,
+                walk,
+                on_progress,
+            );
         } else {
-            total += e.size;
+            walk.files += 1;
+            walk.bytes += e.size;
+            on_progress(walk.files, walk.bytes);
         }
     }
-    total
+}
+
+/// Total size and file count under `dir`. Does not follow reparse points (symlinks/junctions).
+pub fn dir_size_detailed(
+    dir: &str,
+    keep: Option<&str>,
+    top: bool,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> SizeWalk {
+    let mut walk = SizeWalk::default();
+    walk_size(dir, keep, top, &mut walk, on_progress);
+    walk
+}
+
+/// Total size of files under `dir`. Does not follow reparse points (symlinks/junctions).
+pub fn dir_size(dir: &str, keep: Option<&str>, top: bool) -> u64 {
+    dir_size_detailed(dir, keep, top, &mut |_, _| {}).bytes
 }
 
 fn compare_filetime(a: &FILETIME, b: &FILETIME) -> i32 {
@@ -51,10 +85,9 @@ fn compare_filetime(a: &FILETIME, b: &FILETIME) -> i32 {
     }
 }
 
-/// In every `Versions` folder the newest Player and the newest Studio version stay
-/// (judging by folder creation time); other `version-*` folders are reported as old.
-/// With `delete = true` they are removed. Returns the total size of the old versions.
-pub fn old_versions(vdir: &str, delete: bool, stats: &mut DeleteStats) -> u64 {
+/// Lists the old `version-*` folders in a `Versions` folder. In each kind (Player/Studio)
+/// the newest version (judging by folder creation time) stays; incomplete folders are skipped.
+pub fn old_version_dirs(vdir: &str) -> Vec<String> {
     struct Ver {
         name: String,
         t: FILETIME,
@@ -97,12 +130,22 @@ pub fn old_versions(vdir: &str, delete: bool, stats: &mut DeleteStats) -> u64 {
             _ => newest[ty] = Some(i),
         }
     }
-    let mut total = 0u64;
+    let mut out = Vec::new();
     for (i, e) in v.iter().enumerate() {
         if e.ty == 0 || newest[e.ty as usize] == Some(i) {
             continue;
         }
-        let child = format!("{vdir}\\{}", e.name);
+        out.push(format!("{vdir}\\{}", e.name));
+    }
+    out
+}
+
+/// In every `Versions` folder the newest Player and the newest Studio version stay
+/// (judging by folder creation time); other `version-*` folders are reported as old.
+/// With `delete = true` they are removed. Returns the total size of the old versions.
+pub fn old_versions(vdir: &str, delete: bool, stats: &mut DeleteStats) -> u64 {
+    let mut total = 0u64;
+    for child in old_version_dirs(vdir) {
         total += dir_size(&child, None, false);
         if delete {
             del_tree(&child, None, false, stats);

@@ -155,6 +155,7 @@ pub(crate) mod testutil {
 
 pub mod app;
 pub mod clean;
+pub mod cli;
 pub mod fsops;
 pub mod i18n;
 pub mod items;
@@ -162,7 +163,11 @@ pub mod lang_table;
 pub mod log;
 pub mod proc;
 pub mod profile;
+pub mod quarantine;
+pub mod report;
 pub mod scan;
+pub mod theme;
+pub mod update;
 pub mod util;
 pub mod win;
 
@@ -192,11 +197,24 @@ fn load_icon() -> Option<Arc<image::RgbaImage>> {
     Some(Arc::new(img.to_rgba8()))
 }
 
-/// Parses the command line (`/all`), loads the window icon and starts the GPUI application.
+/// Parses the command line: CLI modes (`--scan`, `--clean`, `--restore`, ...) run without a window;
+/// no arguments or `/all` starts the GPUI application.
 pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let start_all = args.iter().any(|a| a.eq_ignore_ascii_case("/all"));
+    match cli::parse_args(&args) {
+        Ok(cli::Parsed::Cli(cmd)) => {
+            let code = cli::run_cli(cmd);
+            std::process::exit(code);
+        }
+        Ok(cli::Parsed::Gui { all }) => run_gui(all),
+        Err(msg) => {
+            win::console_write_err(&format!("error: {msg}\nRun 'rbxclean --help' for usage.\n"));
+            std::process::exit(2);
+        }
+    }
+}
 
+fn run_gui(start_all: bool) {
     let exe_path = win::exe_path();
     let exe_dir = std::path::Path::new(&exe_path)
         .parent()
@@ -232,9 +250,12 @@ pub fn run() {
         let exe_path_in = exe_path.clone();
         let exe_dir_in = exe_dir.clone();
         cx.open_window(options, move |window, cx| {
-            let app = cx.new(|_cx| CleanerApp::new(lang, start_all, exe_path_in, exe_dir_in));
+            let app = cx.new(|cx| CleanerApp::new(cx, lang, start_all, exe_path_in, exe_dir_in));
             app::install_hooks(window, cx, &app);
-            app.update(cx, |app, cx| app.start_scan(window, cx));
+            app.update(cx, |app, cx| {
+                app.attach(window, cx);
+                app.start_scan(window, cx);
+            });
             cx.new(|_cx| Root { app })
         })
         .detach();

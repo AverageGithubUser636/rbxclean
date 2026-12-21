@@ -1,24 +1,59 @@
 //! Target scanning (existence + size) and overlap detection.
 
-use crate::fsops::{self, DeleteStats};
+use crate::fsops;
 use crate::items::{Item, Kind};
 use crate::util;
 use crate::win::{self, RegKey};
 use windows::Win32::System::Registry::{KEY_QUERY_VALUE, KEY_READ};
 
-fn scan_one(it: &mut Item) {
+/// Detailed scan event: item-level progress plus live file/byte counts of the current item.
+#[derive(Clone, Debug)]
+pub struct ScanUpdate {
+    pub done_items: usize,
+    pub total_items: usize,
+    pub label: String,
+    pub files: u64,
+    pub bytes: u64,
+    pub item_done: bool,
+}
+
+fn scan_one(
+    it: &mut Item,
+    lang: usize,
+    done_before: usize,
+    total_items: usize,
+    progress: &mut dyn FnMut(ScanUpdate),
+) {
     it.found = false;
     it.size = 0;
+    it.files = 0;
     it.checked = false;
+    let label = it.label(lang);
     match it.kind {
         Kind::Reg => {
             it.found = RegKey::open(it.root, &it.path, KEY_READ).is_some();
         }
         Kind::OldVer => {
             if win::path_attrs(&it.path).is_some() {
-                let mut stats = DeleteStats::default();
-                it.size = fsops::old_versions(&it.path, false, &mut stats);
-                it.found = it.size > 0;
+                let mut size = 0u64;
+                let mut files = 0u64;
+                for dir in fsops::old_version_dirs(&it.path) {
+                    let walked = fsops::dir_size_detailed(&dir, None, false, &mut |f, b| {
+                        progress(ScanUpdate {
+                            done_items: done_before,
+                            total_items,
+                            label: label.clone(),
+                            files: files + f,
+                            bytes: size + b,
+                            item_done: false,
+                        });
+                    });
+                    size += walked.bytes;
+                    files += walked.files;
+                }
+                it.size = size;
+                it.files = files;
+                it.found = size > 0;
             }
         }
         Kind::Run => {
@@ -33,6 +68,7 @@ fn scan_one(it: &mut Item) {
                     continue;
                 }
                 it.found = true;
+                it.files += 1;
                 it.size += e.size;
             }
         }
@@ -42,9 +78,21 @@ fn scan_one(it: &mut Item) {
                 if attrs & win::ATTR_REPARSE_POINT != 0 {
                     it.size = 0;
                 } else if attrs & win::ATTR_DIRECTORY != 0 {
-                    it.size = fsops::dir_size(&it.path, it.keep, true);
+                    let walked = fsops::dir_size_detailed(&it.path, it.keep, true, &mut |f, b| {
+                        progress(ScanUpdate {
+                            done_items: done_before,
+                            total_items,
+                            label: label.clone(),
+                            files: f,
+                            bytes: b,
+                            item_done: false,
+                        });
+                    });
+                    it.size = walked.bytes;
+                    it.files = walked.files;
                 } else {
                     it.size = size;
+                    it.files = 1;
                 }
             }
         }
@@ -55,13 +103,29 @@ pub fn scan_items(items: &mut [Item]) {
     scan_items_with_progress(items, &mut |_, _| {});
 }
 
-/// Scans every item and reports `(done, total)` after each item.
-pub fn scan_items_with_progress(items: &mut [Item], progress: &mut dyn FnMut(usize, usize)) {
+/// Scans every item and reports the current item and its live file/byte counts.
+pub fn scan_items_detailed(items: &mut [Item], lang: usize, progress: &mut dyn FnMut(ScanUpdate)) {
     let total = items.len();
     for (i, it) in items.iter_mut().enumerate() {
-        scan_one(it);
-        progress(i + 1, total);
+        scan_one(it, lang, i, total, progress);
+        progress(ScanUpdate {
+            done_items: i + 1,
+            total_items: total,
+            label: it.label(lang),
+            files: it.files,
+            bytes: it.size,
+            item_done: true,
+        });
     }
+}
+
+/// Scans every item and reports `(done, total)` after each item.
+pub fn scan_items_with_progress(items: &mut [Item], progress: &mut dyn FnMut(usize, usize)) {
+    scan_items_detailed(items, 0, &mut |u| {
+        if u.item_done {
+            progress(u.done_items, u.total_items);
+        }
+    });
 }
 
 /// True if item `i` is already inside another checked, found directory item
@@ -110,6 +174,7 @@ mod tests {
             keep,
             path: path.into(),
             size: 10,
+            files: 0,
             root: Root::Hkcu,
             run_value: None,
             profile: Some(0),

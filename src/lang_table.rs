@@ -9,7 +9,7 @@ pub struct LangDef {
 }
 
 pub const NLANG: usize = 16;
-pub const NSTR: usize = 71;
+pub const NSTR: usize = 95;
 
 pub static LANGS: [LangDef; NLANG] = [
     LangDef {
@@ -167,6 +167,30 @@ pub mod sid {
     pub const INSTALLER_TMP: usize = 68;
     pub const STORAGE_SC: usize = 69;
     pub const CAPTURE_TMP: usize = 70;
+    pub const YES: usize = 71;
+    pub const NO: usize = 72;
+    pub const CANCEL: usize = 73;
+    pub const CANCELLING: usize = 74;
+    pub const CANCELLED_NOTE: usize = 75;
+    pub const CLOSE: usize = 76;
+    pub const READY: usize = 77;
+    pub const BTN_RESTORE: usize = 78;
+    pub const RESTORING: usize = 79;
+    pub const RESTORE_CONFIRM: usize = 80;
+    pub const RESTORE_NONE: usize = 81;
+    pub const RESTORE_DONE: usize = 82;
+    pub const SCAN_DETAIL: usize = 83;
+    pub const DELETE_DETAIL: usize = 84;
+    pub const BTN_OPEN_LOG: usize = 85;
+    pub const BTN_OPEN_SUMMARY: usize = 86;
+    pub const SUMMARY_SAVED: usize = 87;
+    pub const SUMMARY_FAIL: usize = 88;
+    pub const QUARANTINE_SAVED: usize = 89;
+    pub const UPDATE_AVAILABLE: usize = 90;
+    pub const UPDATE_DOWNLOAD: usize = 91;
+    pub const THEME_SYSTEM: usize = 92;
+    pub const THEME_LIGHT: usize = 93;
+    pub const THEME_DARK: usize = 94;
 }
 
 pub static STRINGS: [[&str; NSTR]; NLANG] = [
@@ -200,7 +224,7 @@ pub static STRINGS: [[&str; NSTR]; NLANG] = [
         "Items to remove: %1!u!
 Will free about: %2%3
 
-Roblox processes will be closed. Deletion is permanent (nothing goes to the Recycle Bin).%4
+Roblox processes will be closed. Removed items are moved to a backup folder and can be restored.%4
 
 Continue?",
         "
@@ -208,7 +232,7 @@ Mode: all user profiles",
         "
 
 WARNING: your Studio data (projects, plugins, autosaves) is selected!",
-        "Done. Freed about: %1
+        "Done. Processed about: %1
 Could not remove: %2!u!
 Will be removed after reboot: %3!u!%4",
         "
@@ -256,6 +280,33 @@ Restart the program as administrator?",
         "Client installer leftovers (RobloxPlayerInstaller)",
         "Secondary resource cache (rbx-storage-sc)",
         "Temporary capture storage",
+        "Yes",
+        "No",
+        "Cancel",
+        "Cancelling…",
+        "
+
+Cancelled — remaining items were kept.",
+        "Close",
+        "Ready",
+        "Restore backup",
+        "Restoring backup…",
+        "Restore the quarantined backups?
+Files are moved back and registry entries recreated.",
+        "No backup to restore.",
+        "Backup restored: %1!u! restored, %2!u! failed.",
+        "Scanning %1 — %2!u! files, %3",
+        "Removing %1 — %2!u! files, %3",
+        "Open log",
+        "Open summary",
+        "Summary saved: %1",
+        "Could not write the summary file.",
+        "Backup folder: %1",
+        "New version available: v%1",
+        "Download",
+        "Theme: system",
+        "Theme: light",
+        "Theme: dark",
     ],
     [
         // ru
@@ -287,7 +338,7 @@ Restart the program as administrator?",
         "Будет удалено объектов: %1!u!
 Освободится примерно: %2%3
 
-Процессы Roblox будут закрыты. Удаление необратимо (в корзину не отправляется).%4
+Процессы Roblox будут закрыты. Удалённые элементы перемещаются в папку резервных копий, их можно восстановить.%4
 
 Продолжить?",
         "
@@ -295,9 +346,9 @@ Restart the program as administrator?",
         "
 
 ВНИМАНИЕ: отмечены ваши данные Studio (проекты, плагины, автосохранения)!",
-        "Готово. Освобождено примерно: %1
+        "Готово. Обработано примерно: %1
 Не удалось удалить: %2!u!
-Удалится после перезагрузки: %3!u!%4",
+Будет удалено после перезагрузки: %3!u!%4",
         "
 
 Часть файлов занята. Закройте программы, которые их держат, и запустите очистку снова. Подробности в rbxclean.log.",
@@ -343,6 +394,33 @@ Restart the program as administrator?",
         "Остатки установщика клиента (RobloxPlayerInstaller)",
         "Дополнительный кэш ресурсов (rbx-storage-sc)",
         "Временное хранилище захвата",
+        "Да",
+        "Нет",
+        "Отмена",
+        "Отмена…",
+        "
+
+Отменено — оставшиеся элементы сохранены.",
+        "Закрыть",
+        "Готово",
+        "Восстановить",
+        "Восстановление резервной копии…",
+        "Восстановить резервные копии из карантина?
+Файлы будут возвращены, записи реестра воссозданы.",
+        "Нет резервной копии для восстановления.",
+        "Копия восстановлена: %1!u! восстановлено, %2!u! с ошибкой.",
+        "Сканирование %1 — файлов: %2!u!, %3",
+        "Удаление %1 — файлов: %2!u!, %3",
+        "Открыть журнал",
+        "Открыть отчёт",
+        "Отчёт сохранён: %1",
+        "Не удалось записать файл отчёта.",
+        "Папка резервных копий: %1",
+        "Доступна новая версия: v%1",
+        "Скачать",
+        "Тема: система",
+        "Тема: светлая",
+        "Тема: тёмная",
     ],
     [
         // pl
@@ -374,7 +452,7 @@ Restart the program as administrator?",
         "Elementów do usunięcia: %1!u!
 Zwolni się około: %2%3
 
-Procesy Roblox zostaną zamknięte. Usuwanie jest trwałe (nic nie trafia do Kosza).%4
+Procesy Roblox zostaną zamknięte. Usunięte elementy trafiają do folderu kopii zapasowych i można je przywrócić.%4
 
 Kontynuować?",
         "
@@ -382,7 +460,7 @@ Tryb: wszystkie profile użytkowników",
         "
 
 UWAGA: zaznaczono Twoje dane Studio (projekty, wtyczki, autozapisy)!",
-        "Gotowe. Zwolniono około: %1
+        "Gotowe. Przetworzono około: %1
 Nie udało się usunąć: %2!u!
 Zostanie usunięte po ponownym uruchomieniu: %3!u!%4",
         "
@@ -430,6 +508,33 @@ Uruchomić program ponownie jako administrator?",
         "Pozostałości instalatora klienta (RobloxPlayerInstaller)",
         "Dodatkowa pamięć podręczna zasobów (rbx-storage-sc)",
         "Tymczasowy magazyn przechwytywania",
+        "Tak",
+        "Nie",
+        "Anuluj",
+        "Anulowanie…",
+        "
+
+Anulowano — pozostałe elementy zachowano.",
+        "Zamknij",
+        "Gotowe",
+        "Przywróć",
+        "Przywracanie kopii zapasowej…",
+        "Przywrócić kopie zapasowe z kwarantanny?
+Pliki zostaną przeniesione z powrotem, a wpisy rejestru odtworzone.",
+        "Brak kopii zapasowej do przywrócenia.",
+        "Kopia przywrócona: %1!u! przywrócono, %2!u! nie udało się.",
+        "Skanowanie %1 — plików: %2!u!, %3",
+        "Usuwanie %1 — plików: %2!u!, %3",
+        "Otwórz dziennik",
+        "Otwórz podsumowanie",
+        "Zapisano podsumowanie: %1",
+        "Nie udało się zapisać podsumowania.",
+        "Folder kopii zapasowych: %1",
+        "Dostępna nowa wersja: v%1",
+        "Pobierz",
+        "Motyw: system",
+        "Motyw: jasny",
+        "Motyw: ciemny",
     ],
     [
         // de
@@ -461,7 +566,7 @@ Uruchomić program ponownie jako administrator?",
         "Zu entfernende Objekte: %1!u!
 Es werden etwa %2 frei%3
 
-Roblox-Prozesse werden beendet. Das Löschen ist endgültig (nichts landet im Papierkorb).%4
+Roblox-Prozesse werden beendet. Entfernte Elemente kommen in einen Sicherungsordner und können wiederhergestellt werden.%4
 
 Fortfahren?",
         "
@@ -469,9 +574,9 @@ Modus: alle Benutzerprofile",
         "
 
 ACHTUNG: Ihre Studio-Daten (Projekte, Plugins, Autospeicherungen) sind ausgewählt!",
-        "Fertig. Etwa %1 freigegeben
-Nicht entfernt: %2!u!
-Wird nach Neustart entfernt: %3!u!%4",
+        "Fertig. Etwa verarbeitet: %1
+Konnte nicht entfernt werden: %2!u!
+Wird nach dem Neustart entfernt: %3!u!%4",
         "
 
 Einige Dateien sind in Benutzung. Schließen Sie die Programme, die sie blockieren, und starten Sie die Bereinigung erneut. Details in rbxclean.log.",
@@ -517,6 +622,33 @@ Programm als Administrator neu starten?",
         "Überreste des Client-Installers (RobloxPlayerInstaller)",
         "Sekundärer Ressourcen-Cache (rbx-storage-sc)",
         "Temporärer Aufnahmespeicher",
+        "Ja",
+        "Nein",
+        "Abbrechen",
+        "Wird abgebrochen…",
+        "
+
+Abgebrochen — die übrigen Elemente wurden behalten.",
+        "Schließen",
+        "Bereit",
+        "Wiederherstellen",
+        "Sicherung wird wiederhergestellt…",
+        "Die Sicherungen aus der Quarantäne wiederherstellen?
+Dateien werden zurückverschoben und Registrierungseinträge neu erstellt.",
+        "Keine Sicherung zum Wiederherstellen.",
+        "Sicherung wiederhergestellt: %1!u! wiederhergestellt, %2!u! fehlgeschlagen.",
+        "Scannen: %1 — %2!u! Dateien, %3",
+        "Entfernen: %1 — %2!u! Dateien, %3",
+        "Protokoll öffnen",
+        "Zusammenfassung öffnen",
+        "Zusammenfassung gespeichert: %1",
+        "Zusammenfassung konnte nicht geschrieben werden.",
+        "Sicherungsordner: %1",
+        "Neue Version verfügbar: v%1",
+        "Herunterladen",
+        "Design: System",
+        "Design: hell",
+        "Design: dunkel",
     ],
     [
         // es
@@ -548,7 +680,7 @@ Programm als Administrator neu starten?",
         "Elementos que se eliminarán: %1!u!
 Se liberarán aproximadamente: %2%3
 
-Se cerrarán los procesos de Roblox. La eliminación es permanente (no se envía a la Papelera).%4
+Se cerrarán los procesos de Roblox. Los elementos eliminados se mueven a una carpeta de copias y se pueden restaurar.%4
 
 ¿Continuar?",
         "
@@ -556,9 +688,9 @@ Modo: todos los perfiles de usuario",
         "
 
 ATENCIÓN: están seleccionados tus datos de Studio (proyectos, complementos, autoguardados).",
-        "Listo. Liberado aproximadamente: %1
+        "Listo. Procesado aproximadamente: %1
 No se pudo eliminar: %2!u!
-Se eliminará al reiniciar: %3!u!%4",
+Se eliminará tras reiniciar: %3!u!%4",
         "
 
 Algunos archivos están en uso. Cierra los programas que los usan y vuelve a ejecutar la limpieza. Detalles en rbxclean.log.",
@@ -604,6 +736,33 @@ Algunos archivos están en uso. Cierra los programas que los usan y vuelve a eje
         "Restos del instalador del cliente (RobloxPlayerInstaller)",
         "Caché secundaria de recursos (rbx-storage-sc)",
         "Almacenamiento temporal de capturas",
+        "Sí",
+        "No",
+        "Cancelar",
+        "Cancelando…",
+        "
+
+Cancelado: los elementos restantes se conservaron.",
+        "Cerrar",
+        "Listo",
+        "Restaurar",
+        "Restaurando copia de seguridad…",
+        "¿Restaurar las copias en cuarentena?
+Los archivos se devolverán y las entradas del registro se recrearán.",
+        "No hay copia de seguridad para restaurar.",
+        "Copia restaurada: %1!u! restaurados, %2!u! fallidos.",
+        "Analizando %1 — %2!u! archivos, %3",
+        "Eliminando %1 — %2!u! archivos, %3",
+        "Abrir registro",
+        "Abrir resumen",
+        "Resumen guardado: %1",
+        "No se pudo escribir el resumen.",
+        "Carpeta de copias: %1",
+        "Nueva versión disponible: v%1",
+        "Descargar",
+        "Tema: sistema",
+        "Tema: claro",
+        "Tema: oscuro",
     ],
     [
         // pt
@@ -635,7 +794,7 @@ Algunos archivos están en uso. Cierra los programas que los usan y vuelve a eje
         "Itens a remover: %1!u!
 Serão liberados aproximadamente: %2%3
 
-Os processos do Roblox serão fechados. A exclusão é permanente (nada vai para a Lixeira).%4
+Os processos do Roblox serão fechados. Os itens removidos são movidos para uma pasta de backup e podem ser restaurados.%4
 
 Continuar?",
         "
@@ -643,7 +802,7 @@ Modo: todos os perfis de usuário",
         "
 
 ATENÇÃO: seus dados do Studio (projetos, plugins, salvamentos automáticos) estão selecionados!",
-        "Concluído. Liberado aproximadamente: %1
+        "Concluído. Processado aproximadamente: %1
 Não foi possível remover: %2!u!
 Será removido após reiniciar: %3!u!%4",
         "
@@ -691,6 +850,33 @@ Reiniciar o programa como administrador?",
         "Restos do instalador do cliente (RobloxPlayerInstaller)",
         "Cache secundário de recursos (rbx-storage-sc)",
         "Armazenamento temporário de capturas",
+        "Sim",
+        "Não",
+        "Cancelar",
+        "Cancelando…",
+        "
+
+Cancelado — os itens restantes foram mantidos.",
+        "Fechar",
+        "Pronto",
+        "Restaurar",
+        "Restaurando backup…",
+        "Restaurar os backups em quarentena?
+Os arquivos serão movidos de volta e as entradas do registro recriadas.",
+        "Nenhum backup para restaurar.",
+        "Backup restaurado: %1!u! restaurados, %2!u! falharam.",
+        "Verificando %1 — %2!u! arquivos, %3",
+        "Removendo %1 — %2!u! arquivos, %3",
+        "Abrir log",
+        "Abrir resumo",
+        "Resumo salvo: %1",
+        "Não foi possível gravar o resumo.",
+        "Pasta de backup: %1",
+        "Nova versão disponível: v%1",
+        "Baixar",
+        "Tema: sistema",
+        "Tema: claro",
+        "Tema: escuro",
     ],
     [
         // fr
@@ -722,7 +908,7 @@ Reiniciar o programa como administrador?",
         "Éléments à supprimer : %1!u!
 Espace libéré environ : %2%3
 
-Les processus Roblox seront fermés. La suppression est définitive (rien n'est envoyé à la Corbeille).%4
+Les processus Roblox seront fermés. Les éléments supprimés sont déplacés dans un dossier de sauvegarde et peuvent être restaurés.%4
 
 Continuer ?",
         "
@@ -730,9 +916,9 @@ Mode : tous les profils utilisateurs",
         "
 
 ATTENTION : vos données Studio (projets, plugins, sauvegardes automatiques) sont sélectionnées !",
-        "Terminé. Espace libéré environ : %1
-Non supprimés : %2!u!
-Seront supprimés au redémarrage : %3!u!%4",
+        "Terminé. Traité environ : %1
+Impossible à supprimer : %2!u!
+Sera supprimé après redémarrage : %3!u!%4",
         "
 
 Certains fichiers sont utilisés. Fermez les programmes qui les bloquent et relancez le nettoyage. Détails dans rbxclean.log.",
@@ -778,6 +964,33 @@ Redémarrer le programme en tant qu'administrateur ?",
         "Résidus de l'installateur du client (RobloxPlayerInstaller)",
         "Cache secondaire des ressources (rbx-storage-sc)",
         "Stockage temporaire des captures",
+        "Oui",
+        "Non",
+        "Annuler",
+        "Annulation…",
+        "
+
+Annulé — les éléments restants ont été conservés.",
+        "Fermer",
+        "Prêt",
+        "Restaurer",
+        "Restauration de la sauvegarde…",
+        "Restaurer les sauvegardes en quarantaine ?
+Les fichiers sont remis en place et les entrées de registre recréées.",
+        "Aucune sauvegarde à restaurer.",
+        "Sauvegarde restaurée : %1!u! restaurés, %2!u! échoués.",
+        "Analyse de %1 — %2!u! fichiers, %3",
+        "Suppression de %1 — %2!u! fichiers, %3",
+        "Ouvrir le journal",
+        "Ouvrir le résumé",
+        "Résumé enregistré : %1",
+        "Impossible d'écrire le résumé.",
+        "Dossier de sauvegarde : %1",
+        "Nouvelle version disponible : v%1",
+        "Télécharger",
+        "Thème : système",
+        "Thème : clair",
+        "Thème : sombre",
     ],
     [
         // tr
@@ -809,7 +1022,7 @@ Redémarrer le programme en tant qu'administrateur ?",
         "Silinecek öğe sayısı: %1!u!
 Yaklaşık boşalacak alan: %2%3
 
-Roblox işlemleri kapatılacak. Silme geri alınamaz (Geri Dönüşüm Kutusu'na gönderilmez).%4
+Roblox işlemleri kapatılacak. Kaldırılan öğeler bir yedek klasörüne taşınır ve geri yüklenebilir.%4
 
 Devam edilsin mi?",
         "
@@ -817,9 +1030,9 @@ Kip: tüm kullanıcı profilleri",
         "
 
 DİKKAT: Studio verileriniz (projeler, eklentiler, otomatik kayıtlar) seçili!",
-        "Tamamlandı. Yaklaşık boşalan alan: %1
-Silinemeyen: %2!u!
-Yeniden başlatınca silinecek: %3!u!%4",
+        "Tamamlandı. İşlenen yaklaşık: %1
+Kaldırılamadı: %2!u!
+Yeniden başlatmadan sonra kaldırılacak: %3!u!%4",
         "
 
 Bazı dosyalar kullanımda. Bunları kullanan programları kapatıp temizliği yeniden çalıştırın. Ayrıntılar rbxclean.log dosyasında.",
@@ -865,6 +1078,33 @@ Program yönetici olarak yeniden başlatılsın mı?",
         "İstemci yükleyici kalıntıları (RobloxPlayerInstaller)",
         "İkincil kaynak önbelleği (rbx-storage-sc)",
         "Geçici yakalama depolama alanı",
+        "Evet",
+        "Hayır",
+        "İptal",
+        "İptal ediliyor…",
+        "
+
+İptal edildi — kalan öğeler korundu.",
+        "Kapat",
+        "Hazır",
+        "Geri yükle",
+        "Yedek geri yükleniyor…",
+        "Karantinadaki yedekler geri yüklensin mi?
+Dosyalar geri taşınır ve kayıt defteri girdileri yeniden oluşturulur.",
+        "Geri yüklenecek yedek yok.",
+        "Yedek geri yüklendi: %1!u! başarılı, %2!u! başarısız.",
+        "Taranıyor: %1 — %2!u! dosya, %3",
+        "Kaldırılıyor: %1 — %2!u! dosya, %3",
+        "Günlüğü aç",
+        "Özeti aç",
+        "Özet kaydedildi: %1",
+        "Özet dosyası yazılamadı.",
+        "Yedek klasörü: %1",
+        "Yeni sürüm mevcut: v%1",
+        "İndir",
+        "Tema: sistem",
+        "Tema: açık",
+        "Tema: koyu",
     ],
     [
         // zh
@@ -896,7 +1136,7 @@ Program yönetici olarak yeniden başlatılsın mı?",
         "将删除项目数：%1!u!
 约可释放：%2%3
 
-将关闭 Roblox 进程。删除不可恢复（不会进入回收站）。%4
+将关闭 Roblox 进程。移除的项目会移到备份文件夹，可以恢复。%4
 
 是否继续？",
         "
@@ -904,9 +1144,9 @@ Program yönetici olarak yeniden başlatılsın mı?",
         "
 
 注意：已选中您的 Studio 数据（项目、插件、自动保存）！",
-        "完成。约释放：%1
-无法删除：%2!u!
-将在重启后删除：%3!u!%4",
+        "完成。已处理约：%1
+无法移除：%2!u!
+重启后将移除：%3!u!%4",
         "
 
 部分文件正被占用。请关闭占用它们的程序后重新清理。详情见 rbxclean.log。",
@@ -952,6 +1192,33 @@ Program yönetici olarak yeniden başlatılsın mı?",
         "客户端安装程序残留 (RobloxPlayerInstaller)",
         "辅助资源缓存 (rbx-storage-sc)",
         "临时捕获存储",
+        "是",
+        "否",
+        "取消",
+        "正在取消…",
+        "
+
+已取消 — 其余项目已保留。",
+        "关闭",
+        "就绪",
+        "恢复备份",
+        "正在恢复备份…",
+        "恢复隔离区中的备份？
+文件将被移回，注册表项将被重新创建。",
+        "没有可恢复的备份。",
+        "备份已恢复：成功 %1!u! 项，失败 %2!u! 项。",
+        "正在扫描 %1 — %2!u! 个文件，%3",
+        "正在移除 %1 — %2!u! 个文件，%3",
+        "打开日志",
+        "打开摘要",
+        "摘要已保存：%1",
+        "无法写入摘要文件。",
+        "备份文件夹：%1",
+        "有新版本可用：v%1",
+        "下载",
+        "主题：跟随系统",
+        "主题：浅色",
+        "主题：深色",
     ],
     [
         // ja
@@ -983,7 +1250,7 @@ Program yönetici olarak yeniden başlatılsın mı?",
         "削除する項目: %1!u! 件
 解放される容量: 約 %2%3
 
-Roblox のプロセスを終了します。削除は元に戻せません（ごみ箱には移動されません）。%4
+Roblox のプロセスを終了します。削除された項目はバックアップ フォルダーに移動され、復元できます。%4
 
 続行しますか？",
         "
@@ -991,9 +1258,9 @@ Roblox のプロセスを終了します。削除は元に戻せません（ご�
         "
 
 注意: Studio のデータ（プロジェクト、プラグイン、自動保存）が選択されています！",
-        "完了しました。解放された容量: 約 %1
-削除できなかった項目: %2!u!
-再起動後に削除: %3!u!%4",
+        "完了。処理済み: 約 %1
+削除できませんでした: %2!u! 件
+再起動後に削除されます: %3!u! 件%4",
         "
 
 一部のファイルが使用中です。使用しているプログラムを閉じて、もう一度クリーンアップしてください。詳細は rbxclean.log を参照してください。",
@@ -1039,6 +1306,33 @@ Roblox のプロセスを終了します。削除は元に戻せません（ご�
         "クライアントインストーラーの残骸 (RobloxPlayerInstaller)",
         "補助リソースキャッシュ (rbx-storage-sc)",
         "一時キャプチャストレージ",
+        "はい",
+        "いいえ",
+        "キャンセル",
+        "キャンセル中…",
+        "
+
+キャンセルしました — 残りの項目は保持されました。",
+        "閉じる",
+        "準備完了",
+        "復元",
+        "バックアップを復元中…",
+        "隔離されたバックアップを復元しますか？
+ファイルは元の場所に戻され、レジストリ項目は再作成されます。",
+        "復元できるバックアップはありません。",
+        "バックアップを復元しました: 成功 %1!u! 件、失敗 %2!u! 件。",
+        "スキャン中: %1 — %2!u! ファイル、%3",
+        "削除中: %1 — %2!u! ファイル、%3",
+        "ログを開く",
+        "概要を開く",
+        "概要を保存しました: %1",
+        "概要ファイルを書き込めませんでした。",
+        "バックアップ フォルダー: %1",
+        "新しいバージョンがあります: v%1",
+        "ダウンロード",
+        "テーマ: システム",
+        "テーマ: ライト",
+        "テーマ: ダーク",
     ],
     [
         // ko
@@ -1070,7 +1364,7 @@ Roblox のプロセスを終了します。削除は元に戻せません（ご�
         "삭제할 항목: %1!u!개
 확보되는 공간: 약 %2%3
 
-Roblox 프로세스가 종료됩니다. 삭제는 되돌릴 수 없습니다 (휴지통으로 이동하지 않음).%4
+Roblox 프로세스가 종료됩니다. 제거된 항목은 백업 폴더로 이동되며 복원할 수 있습니다.%4
 
 계속하시겠습니까?",
         "
@@ -1078,9 +1372,8 @@ Roblox 프로세스가 종료됩니다. 삭제는 되돌릴 수 없습니다 (�
         "
 
 주의: Studio 데이터(프로젝트, 플러그인, 자동 저장)가 선택되어 있습니다!",
-        "완료되었습니다. 확보된 공간: 약 %1
-삭제하지 못함: %2!u!
-재부팅 후 삭제: %3!u!%4",
+        "완료. 처리된 크기: 약 %1
+제거하지 못함: %2!u!개\\n재시작 후 제거됨: %3!u!개%4",
         "
 
 일부 파일이 사용 중입니다. 해당 프로그램을 닫고 정리를 다시 실행하세요. 자세한 내용은 rbxclean.log를 확인하세요.",
@@ -1126,6 +1419,33 @@ Roblox 프로세스가 종료됩니다. 삭제는 되돌릴 수 없습니다 (�
         "클라이언트 설치 프로그램 잔여물 (RobloxPlayerInstaller)",
         "보조 리소스 캐시 (rbx-storage-sc)",
         "임시 캡처 저장소",
+        "예",
+        "아니요",
+        "취소",
+        "취소 중…",
+        "
+
+취소됨 — 남은 항목은 유지되었습니다.",
+        "닫기",
+        "준비됨",
+        "복원",
+        "백업 복원 중…",
+        "격리된 백업을 복원하시겠습니까?
+파일이 원래 위치로 이동하고 레지스트리 항목이 다시 생성됩니다.",
+        "복원할 백업이 없습니다.",
+        "백업 복원 완료: %1!u!개 성공, %2!u!개 실패.",
+        "검사 중: %1 — 파일 %2!u!개, %3",
+        "제거 중: %1 — 파일 %2!u!개, %3",
+        "로그 열기",
+        "요약 열기",
+        "요약 저장됨: %1",
+        "요약 파일을 쓰지 못했습니다.",
+        "백업 폴더: %1",
+        "새 버전 사용 가능: v%1",
+        "다운로드",
+        "테마: 시스템",
+        "테마: 라이트",
+        "테마: 다크",
     ],
     [
         // it
@@ -1157,7 +1477,7 @@ Roblox 프로세스가 종료됩니다. 삭제는 되돌릴 수 없습니다 (�
         "Elementi da rimuovere: %1!u!
 Spazio liberato: circa %2%3
 
-I processi Roblox verranno chiusi. L'eliminazione è definitiva (nulla va nel Cestino).%4
+I processi Roblox verranno chiusi. Gli elementi rimossi vengono spostati in una cartella di backup e possono essere ripristinati.%4
 
 Continuare?",
         "
@@ -1165,9 +1485,9 @@ Modalità: tutti i profili utente",
         "
 
 ATTENZIONE: sono selezionati i tuoi dati Studio (progetti, plugin, salvataggi automatici)!",
-        "Fatto. Liberati circa: %1
+        "Completato. Elaborato circa: %1
 Impossibile rimuovere: %2!u!
-Verranno rimossi dopo il riavvio: %3!u!%4",
+Verrà rimosso dopo il riavvio: %3!u!%4",
         "
 
 Alcuni file sono in uso. Chiudi i programmi che li occupano ed esegui di nuovo la pulizia. I dettagli sono in rbxclean.log.",
@@ -1213,6 +1533,33 @@ Riavviare il programma come amministratore?",
         "Residui del programma di installazione del client (RobloxPlayerInstaller)",
         "Cache secondaria delle risorse (rbx-storage-sc)",
         "Archiviazione temporanea delle acquisizioni",
+        "Sì",
+        "No",
+        "Annulla",
+        "Annullamento…",
+        "
+
+Annullato — gli elementi rimanenti sono stati mantenuti.",
+        "Chiudi",
+        "Pronto",
+        "Ripristina",
+        "Ripristino del backup…",
+        "Ripristinare i backup in quarantena?
+I file vengono spostati indietro e le voci di registro ricreate.",
+        "Nessun backup da ripristinare.",
+        "Backup ripristinato: %1!u! ripristinati, %2!u! non riusciti.",
+        "Analisi di %1 — %2!u! file, %3",
+        "Rimozione di %1 — %2!u! file, %3",
+        "Apri registro",
+        "Apri riepilogo",
+        "Riepilogo salvato: %1",
+        "Impossibile scrivere il riepilogo.",
+        "Cartella backup: %1",
+        "Nuova versione disponibile: v%1",
+        "Scarica",
+        "Tema: sistema",
+        "Tema: chiaro",
+        "Tema: scuro",
     ],
     [
         // nl
@@ -1244,7 +1591,7 @@ Riavviare il programma come amministratore?",
         "Te verwijderen items: %1!u!
 Komt ongeveer vrij: %2%3
 
-Roblox-processen worden gesloten. Verwijdering is definitief (niets gaat naar de Prullenbak).%4
+Roblox-processen worden gesloten. Verwijderde items gaan naar een back-upmap en kunnen worden hersteld.%4
 
 Doorgaan?",
         "
@@ -1252,9 +1599,9 @@ Modus: alle gebruikersprofielen",
         "
 
 WAARSCHUWING: je Studio-gegevens (projecten, plug-ins, automatische opslagen) zijn geselecteerd!",
-        "Klaar. Ongeveer vrijgemaakt: %1
-Kon niet verwijderen: %2!u!
-Wordt na opnieuw opstarten verwijderd: %3!u!%4",
+        "Klaar. Ongeveer verwerkt: %1
+Kon niet worden verwijderd: %2!u!
+Wordt na herstart verwijderd: %3!u!%4",
         "
 
 Sommige bestanden zijn in gebruik. Sluit de programma's die ze gebruiken en voer het opschonen opnieuw uit. Details staan in rbxclean.log.",
@@ -1300,6 +1647,33 @@ Het programma opnieuw starten als administrator?",
         "Restanten van clientinstallatie (RobloxPlayerInstaller)",
         "Secundaire resourcecache (rbx-storage-sc)",
         "Tijdelijke opslag voor opnamen",
+        "Ja",
+        "Nee",
+        "Annuleren",
+        "Annuleren…",
+        "
+
+Geannuleerd — de overige items zijn behouden.",
+        "Sluiten",
+        "Gereed",
+        "Herstellen",
+        "Back-up wordt hersteld…",
+        "De back-ups uit quarantaine herstellen?
+Bestanden worden teruggezet en registervermeldingen opnieuw aangemaakt.",
+        "Geen back-up om te herstellen.",
+        "Back-up hersteld: %1!u! hersteld, %2!u! mislukt.",
+        "Scannen: %1 — %2!u! bestanden, %3",
+        "Verwijderen: %1 — %2!u! bestanden, %3",
+        "Logboek openen",
+        "Overzicht openen",
+        "Overzicht opgeslagen: %1",
+        "Kan het overzicht niet schrijven.",
+        "Back-upmap: %1",
+        "Nieuwe versie beschikbaar: v%1",
+        "Downloaden",
+        "Thema: systeem",
+        "Thema: licht",
+        "Thema: donker",
     ],
     [
         // uk
@@ -1331,7 +1705,7 @@ Het programma opnieuw starten als administrator?",
         "Елементів до видалення: %1!u!
 Звільниться приблизно: %2%3
 
-Процеси Roblox буде закрито. Видалення незворотне (нічого не потрапляє до кошика).%4
+Процеси Roblox буде закрито. Видалені елементи переміщуються до теки резервних копій, їх можна відновити.%4
 
 Продовжити?",
         "
@@ -1339,7 +1713,7 @@ Het programma opnieuw starten als administrator?",
         "
 
 УВАГА: вибрано ваші дані Studio (проєкти, плагіни, автозбереження)!",
-        "Готово. Звільнено приблизно: %1
+        "Готово. Оброблено приблизно: %1
 Не вдалося видалити: %2!u!
 Буде видалено після перезавантаження: %3!u!%4",
         "
@@ -1387,6 +1761,33 @@ Het programma opnieuw starten als administrator?",
         "Залишки інсталятора клієнта (RobloxPlayerInstaller)",
         "Додатковий кеш ресурсів (rbx-storage-sc)",
         "Тимчасове сховище захоплення",
+        "Так",
+        "Ні",
+        "Скасувати",
+        "Скасування…",
+        "
+
+Скасовано — решту елементів збережено.",
+        "Закрити",
+        "Готово",
+        "Відновити",
+        "Відновлення резервної копії…",
+        "Відновити резервні копії з карантину?
+Файли буде переміщено назад, а записи реєстру відтворено.",
+        "Немає резервної копії для відновлення.",
+        "Резервну копію відновлено: %1!u! успішно, %2!u! з помилкою.",
+        "Сканування %1 — файлів: %2!u!, %3",
+        "Видалення %1 — файлів: %2!u!, %3",
+        "Відкрити журнал",
+        "Відкрити звіт",
+        "Звіт збережено: %1",
+        "Не вдалося записати файл звіту.",
+        "Тека резервних копій: %1",
+        "Доступна нова версія: v%1",
+        "Завантажити",
+        "Тема: система",
+        "Тема: світла",
+        "Тема: темна",
     ],
     [
         // cs
@@ -1418,7 +1819,7 @@ Het programma opnieuw starten als administrator?",
         "Položek k odebrání: %1!u!
 Uvolní se přibližně: %2%3
 
-Procesy Roblox budou zavřeny. Odstranění je trvalé (nic nejde do Koše).%4
+Procesy Roblox budou zavřeny. Odebrané položky se přesunou do složky záloh a lze je obnovit.%4
 
 Pokračovat?",
         "
@@ -1426,7 +1827,7 @@ Režim: všechny uživatelské profily",
         "
 
 VAROVÁNÍ: jsou vybrána vaše data Studia (projekty, pluginy, automatické ukládání)!",
-        "Hotovo. Uvolněno přibližně: %1
+        "Hotovo. Zpracováno přibližně: %1
 Nepodařilo se odebrat: %2!u!
 Bude odebráno po restartu: %3!u!%4",
         "
@@ -1474,6 +1875,33 @@ Restartovat program jako správce?",
         "Zbytky instalačního programu klienta (RobloxPlayerInstaller)",
         "Sekundární mezipaměť prostředků (rbx-storage-sc)",
         "Dočasné úložiště záznamů",
+        "Ano",
+        "Ne",
+        "Zrušit",
+        "Rušení…",
+        "
+
+Zrušeno — zbývající položky byly ponechány.",
+        "Zavřít",
+        "Připraveno",
+        "Obnovit",
+        "Obnovování zálohy…",
+        "Obnovit zálohy z karantény?
+Soubory budou přesunuty zpět a položky registru znovu vytvořeny.",
+        "Žádná záloha k obnovení.",
+        "Záloha obnovena: %1!u! obnoveno, %2!u! selhalo.",
+        "Prohledávání %1 — souborů: %2!u!, %3",
+        "Odebírání %1 — souborů: %2!u!, %3",
+        "Otevřít protokol",
+        "Otevřít souhrn",
+        "Souhrn uložen: %1",
+        "Souhrn se nepodařilo zapsat.",
+        "Složka záloh: %1",
+        "Dostupná nová verze: v%1",
+        "Stáhnout",
+        "Motiv: systém",
+        "Motiv: světlý",
+        "Motiv: tmavý",
     ],
     [
         // hu
@@ -1505,7 +1933,7 @@ Restartovat program jako správce?",
         "Eltávolítandó elemek: %1!u!
 Felszabadul körülbelül: %2%3
 
-A Roblox-folyamatok bezárulnak. A törlés végleges (semmi sem kerül a Lomtárba).%4
+A Roblox-folyamatok bezárulnak. Az eltávolított elemek biztonsági mentési mappába kerülnek, és visszaállíthatók.%4
 
 Folytatja?",
         "
@@ -1513,7 +1941,7 @@ Mód: minden felhasználói profil",
         "
 
 FIGYELEM: a Studio-adatai (projektek, bővítmények, automatikus mentések) ki vannak jelölve!",
-        "Kész. Felszabadult körülbelül: %1
+        "Kész. Feldolgozva körülbelül: %1
 Nem sikerült eltávolítani: %2!u!
 Újraindítás után eltávolításra kerül: %3!u!%4",
         "
@@ -1561,5 +1989,32 @@ Néhány fájl használatban van. Zárja be az azokat használó programokat, é
         "Kliens telepítőmaradványok (RobloxPlayerInstaller)",
         "Másodlagos erőforrás-gyorsítótár (rbx-storage-sc)",
         "Ideiglenes rögzítési tárhely",
+        "Igen",
+        "Nem",
+        "Mégse",
+        "Megszakítás…",
+        "
+
+Megszakítva — a fennmaradó elemek megmaradtak.",
+        "Bezárás",
+        "Kész",
+        "Visszaállítás",
+        "Biztonsági mentés visszaállítása…",
+        "Visszaállítja a karanténba helyezett biztonsági mentéseket?
+A fájlok visszakerülnek, a beállításjegyzék-bejegyzések újra létrejönnek.",
+        "Nincs visszaállítható biztonsági mentés.",
+        "Biztonsági mentés visszaállítva: %1!u! sikeres, %2!u! sikertelen.",
+        "Vizsgálat: %1 — %2!u! fájl, %3",
+        "Eltávolítás: %1 — %2!u! fájl, %3",
+        "Napló megnyitása",
+        "Összegzés megnyitása",
+        "Összegzés mentve: %1",
+        "Nem sikerült az összegzésfájlt megírni.",
+        "Biztonsági mentés mappája: %1",
+        "Új verzió érhető el: v%1",
+        "Letöltés",
+        "Téma: rendszer",
+        "Téma: világos",
+        "Téma: sötét",
     ],
 ];

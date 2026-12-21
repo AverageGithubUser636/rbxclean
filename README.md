@@ -16,6 +16,7 @@ See what Roblox left behind, choose what to remove, and reclaim the space.
 
 **[⬇ Download the latest release](https://github.com/AverageGithubUser636/rbxclean/releases/latest)** ·
 [Quick start](#quick-start) ·
+[Command line](#command-line) ·
 [What it removes](#what-it-removes) ·
 [Safety](#safety-by-design) ·
 [FAQ](#faq) ·
@@ -32,6 +33,7 @@ See what Roblox left behind, choose what to remove, and reclaim the space.
 - [Why Roblox Cleaner](#why-roblox-cleaner)
 - [Features](#features)
 - [Quick start](#quick-start)
+- [Command line](#command-line)
 - [What it removes](#what-it-removes)
 - [Safety by design](#safety-by-design)
 - [Screenshots](#screenshots)
@@ -51,7 +53,8 @@ See what Roblox left behind, choose what to remove, and reclaim the space.
 | **Languages** | 16, follows your Windows language |
 | **Size** | ~6 MB, one portable `.exe` |
 | **Requirements** | Windows 10/11 (x64), no installer |
-| **Network** | None — no telemetry, no downloads |
+| **Network** | Update check only (GitHub API) — no telemetry |
+| **Undo** | Quarantine backup with one-click restore |
 
 ## Why Roblox Cleaner
 
@@ -67,9 +70,16 @@ Roblox Cleaner finds those leftovers, shows each one with its size **before** an
 - **All user profiles** — clean every account on a shared PC; administrator rights are requested on demand.
 - **Registry and startup** — removes Roblox keys, protocol handlers, uninstall entries and `Run`/`Startup` entries.
 - **Bloxstrap and Fishstrap** — detected and cleaned at level 4.
-- **Splash and live progress** — a start-up splash with a loading bar, plus a work bar during scans and cleanup.
+- **Splash and live progress** — a start-up splash with a loading bar, plus a work bar with per-item file and byte details during scans and cleanup.
+- **Undo with backup** — removed files, folders and registry entries go to a quarantine folder and can be restored with **Restore backup**.
+- **Cancel anytime** — stop a running cleanup after the current item with **Cancel** or `Esc`.
+- **Completion summary** — after a cleanup open the log or export a TXT + CSV summary.
+- **Dark, light or system theme** — cycle the theme from the toolbar; the choice is remembered.
+- **Update check** — shows a banner when a newer GitHub release exists; **Download** opens the release page.
+- **Keyboard navigation** — `↑`/`↓` select, `Space` toggles, `Enter` cleans, `F5` rescans, `Esc` cancels or closes menus.
+- **Command line** — `--scan`, `--clean --level N`, `--restore` and stable `--json` output for scripting.
 - **16 languages** — picked from your Windows language and switchable in the window.
-- **Portable** — a single `.exe`; nothing is installed and only `rbxclean.log` is left behind.
+- **Portable** — a single `.exe`; nothing is installed. It only writes `rbxclean.log`, the summary files you export, and the backup folder in `%LOCALAPPDATA%\rbxclean\quarantine`.
 
 ## Quick start
 
@@ -77,10 +87,35 @@ Roblox Cleaner finds those leftovers, shows each one with its size **before** an
 2. Run it. It scans automatically and lists what it found.
 3. Choose a level (or tick items by hand), press **Clean selected**, then confirm.
 4. Optional: tick **All user profiles** to clean every account on the PC.
+5. Changed your mind? Press **Restore backup** (or run `rbxclean --restore`) to put the newest backup back.
 
-**Close Roblox** stops running Roblox processes; cleaning does it for you too.
+**Close Roblox** stops running Roblox processes; cleaning does it for you too. Clicking **Run** with no selection does the same.
 
-From the command line: `rbxclean.exe /all` starts in all-profiles mode.
+## Command line
+
+The same `rbxclean.exe` works as a small console tool (English output, stable JSON). Running it without arguments, or with `/all`, opens the windowed app.
+
+```text
+rbxclean                                  Start the windowed app
+rbxclean /all                             Start the app for all user profiles
+rbxclean --scan [--level N] [--all] [--json]
+rbxclean --clean --level N [--all] [--json]
+rbxclean --restore [--json]
+rbxclean --help | --version
+```
+
+- `--level N` is 1..4. For `--scan` it defaults to 4; `--clean` requires it.
+- `--all` includes every user profile and needs administrator rights (exit code 3 otherwise).
+- `--json` prints one JSON object on stdout, for example `{"version":"2.0.0","level":2,"all":false,"selected_items":4,"selected_bytes":123456,"items":[{"label":"...","path":"...","kind":"path","level":1,"danger":false,"selected":true,"size_bytes":1234,"files":3}]}` for `--scan`, or `{"removed_items":...,"removed_bytes":...,"failed":...,"pending_reboot":...,"cancelled":...,"backup_dir":...,"log_path":...,"items":[...]}` for `--clean`.
+- `--clean` never removes **danger** items (Studio data), confirms nothing interactively, closes Roblox processes and uses the same quarantine backup as the window.
+- `--restore` restores the newest quarantine backup.
+
+| Exit code | Meaning |
+|:---:|---|
+| 0 | Success |
+| 1 | Failures, or nothing to restore |
+| 2 | Invalid command line |
+| 3 | Administrator rights required (`--all`) |
 
 ## What it removes
 
@@ -93,13 +128,15 @@ From the command line: `rbxclean.exe /all` starts in all-profiles mode.
 
 > **Your data is never ticked automatically:** Studio plugins, Studio autosaves and `Documents\Roblox` (your places and projects) are marked **YOUR DATA** and trigger an extra warning.
 
+Store packages (level 4) are uninstalled with `Remove-AppxPackage`; they are **not** backed up and cannot be restored by Roblox Cleaner.
+
 ## Safety by design
 
-- **No network access.** The program does not connect to the internet and has no telemetry.
+- **Update check only.** At start-up the app asks GitHub's public API for the latest release tag (a few KB) and shows a banner if a newer version exists; **Download** opens the release page. Nothing is uploaded, there is no telemetry, and everything works offline.
 - **Roblox-only paths.** It refuses paths that do not look Roblox-related and does not follow junctions or symbolic links.
 - **Preview and confirmation.** Nothing is deleted until you press the button and confirm. Studio data triggers an extra warning.
-- **Log.** Every action is written to `rbxclean.log` next to the exe.
-- **No undo.** Deletion is permanent (no Recycle Bin) and registry keys are removed without a backup; Roblox recreates them on the next install.
+- **Log and summary.** Every action is written to `rbxclean.log` next to the exe. The completion dialog can open it or export a TXT + CSV summary next to the exe.
+- **Undo with quarantine.** Removed files and folders are moved into `%LOCALAPPDATA%\rbxclean\quarantine\<timestamp>` and registry keys/values are snapshotted there first. **Restore backup** (or `--restore`) restores the newest backup. Store packages are removed permanently and cannot be restored. You can delete the quarantine folder at any time to free the space.
 - **Save your work first.** Running Roblox and Studio processes are closed without a save prompt.
 
 ## Screenshots
@@ -127,7 +164,7 @@ The language follows your Windows display language and can be changed with the d
 <details>
 <summary><b>Windows SmartScreen or my antivirus warns about the file. Is it safe?</b></summary>
 
-The executable is not code-signed yet, and a small, new, unsigned tool that deletes files and registry keys looks suspicious to heuristics. The full source is in this repository, the program has no network code, and every release lists its SHA-256 in `SHA256SUMS` (`Get-FileHash .\rbxclean.exe -Algorithm SHA256` in PowerShell). You can also upload the file to VirusTotal to double-check it.
+The executable is not code-signed yet, and a small, new, unsigned tool that deletes files and registry keys looks suspicious to heuristics. The full source is in this repository, the only network access is the update check against `api.github.com`, removed items go to a local backup folder, and every release lists its SHA-256 in `SHA256SUMS` (`Get-FileHash .\rbxclean.exe -Algorithm SHA256` in PowerShell). You can also upload the file to VirusTotal to double-check it.
 
 If SmartScreen blocks it: **More info → Run anyway**, but only for a file whose hash matches the release.
 </details>
@@ -162,6 +199,24 @@ Yes, at level 4. Bloxstrap/Fishstrap folders and startup shortcuts are covered. 
 `rbxclean.log`, next to `rbxclean.exe`. If the exe sits in a read-only folder no log can be written, so run it from a writable folder (for example Downloads or the Desktop).
 </details>
 
+<details>
+<summary><b>Where is the backup and how do I undo a cleanup?</b></summary>
+
+Every cleanup creates `%LOCALAPPDATA%\rbxclean\quarantine\<timestamp>` containing the moved files and a manifest with snapshotted registry data. Press **Restore backup** in the app or run `rbxclean --restore` to restore the newest backup; files are moved back and registry entries are recreated. Store packages removed at level 4 are not backed up. Backups are kept until restored, and old quarantine folders can be deleted manually. Set `RBXCLEAN_QUARANTINE_DIR` to use a different backup location.
+</details>
+
+<details>
+<summary><b>Does it need an internet connection?</b></summary>
+
+No. The only network access is a best-effort HTTPS request at start-up to GitHub's `releases/latest` API for the update banner. If the connection fails, the app simply starts normally without a banner.
+</details>
+
+<details>
+<summary><b>Can I use it from scripts?</b></summary>
+
+Yes. `rbxclean --scan --json`, `rbxclean --clean --level 2 --json` and `rbxclean --restore --json` print one JSON object and return meaningful exit codes; see [Command line](#command-line). `--clean` never removes Studio data (danger items).
+</details>
+
 ## Build from source
 
 Requires the [Rust toolchain](https://rustup.rs/) (stable) and the Windows SDK (`rc.exe`, included with Visual Studio Build Tools) on Windows 10/11.
@@ -184,13 +239,18 @@ The binary is written to `target/release/rbxclean.exe`. Since version 2.0.0 the 
 
 ```text
 src/main.rs        binary entry point
-src/lib.rs         window bootstrap and application start-up
-src/app.rs         GPUI interface (list, dialogs, progress)
+src/lib.rs         CLI dispatch and GPUI window bootstrap
+src/cli.rs         --scan / --clean / --restore command line and JSON output
+src/app.rs         GPUI interface (list, dialogs, progress, theme, keyboard)
 src/lang_table.rs  generated string table (16 languages)
-src/win.rs         Win32 API wrappers (registry, files, processes)
+src/win.rs         Win32 API wrappers (registry, files, processes, console, HTTP)
 src/items.rs       target definitions per cleanup level
-src/scan.rs        detection of existing traces
-src/clean.rs       cleanup worker
+src/scan.rs        detection of existing traces with detailed progress
+src/clean.rs       cleanup worker (quarantine, cancellation, per-item records)
+src/quarantine.rs  backup folder, manifest, registry snapshots and restore
+src/report.rs      TXT / CSV summary export
+src/theme.rs       light/dark/system palettes and saved theme preference
+src/update.rs      GitHub release update check and version comparison
 src/log.rs         rbxclean.log writer
 src/profile.rs     Roblox profile discovery (all-profiles mode)
 src/fsops.rs       deletion and directory size helpers

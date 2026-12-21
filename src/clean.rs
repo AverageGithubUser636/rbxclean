@@ -1,4 +1,9 @@
-//! The cleanup worker: deletes the selected items and writes the log.
+//! The cleanup worker: moves selected items into quarantine, handles Store packages,
+//! writes the log and reports detailed progress.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::fsops::{self, DeleteStats};
 use crate::i18n::{self, Arg};
@@ -7,12 +12,103 @@ use crate::lang_table::sid;
 use crate::log::Logger;
 use crate::proc;
 use crate::profile::{self, Profile};
+use crate::quarantine::QuarantineSession;
 use crate::util;
 use crate::win::{self, RegKey, Root};
 use windows::Win32::System::Registry::{KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SAM_FLAGS};
 
-/// Removes StartupApproved flags ("enabled/disabled in Task Manager") of deleted Startup shortcuts.
-fn drop_approved(it: &Item, profiles: &[Profile]) {
+/// Options for a cleanup run.
+#[derive(Clone, Debug, Default)]
+pub struct CleanOptions {
+    pub lang: usize,
+    pub all: bool,
+    /// Close running Roblox processes before touching files.
+    pub kill_processes: bool,
+    /// Quarantine root; `None` uses `%LOCALAPPDATA%\rbxclean\quarantine`.
+    pub quarantine_root: Option<PathBuf>,
+    /// Set to true to stop after the current item.
+    pub cancel: Option<Arc<AtomicBool>>,
+}
+
+/// Detailed progress event during cleanup. `bytes`/`files` count the current item.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CleanUpdate {
+    pub done_items: usize,
+    pub total_items: usize,
+    pub label: String,
+    pub files: u64,
+    pub bytes: u64,
+    /// Expected total bytes of the current item (0 when unknown).
+    pub item_bytes: u64,
+}
+
+/// Result of one selected item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemStatus {
+    Removed,
+    Failed,
+    PendingReboot,
+    Refused,
+    Skipped,
+}
+
+impl ItemStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ItemStatus::Removed => "removed",
+            ItemStatus::Failed => "failed",
+            ItemStatus::PendingReboot => "pending_reboot",
+            ItemStatus::Refused => "refused",
+            ItemStatus::Skipped => "skipped",
+        }
+    }
+}
+
+/// One processed item, used for summaries.
+#[derive(Clone, Debug)]
+pub struct CleanRecord {
+    pub label: String,
+    pub path: String,
+    pub kind: &'static str,
+    /// Bytes actually moved to quarantine / freed.
+    pub size: u64,
+    pub files: u64,
+    pub status: ItemStatus,
+    /// Quarantine folder where this item can be restored from.
+    pub backup: Option<String>,
+}
+
+/// Result of a full cleanup run.
+#[derive(Clone, Debug, Default)]
+pub struct CleanOutcome {
+    pub stats: DeleteStats,
+    pub removed_items: usize,
+    pub removed_bytes: u64,
+    pub records: Vec<CleanRecord>,
+    pub quarantine_dir: Option<String>,
+    pub cancelled: bool,
+    pub log_path: String,
+}
+
+pub fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Path => "path",
+        Kind::Glob => "glob",
+        Kind::Reg => "registry_key",
+        Kind::Run => "registry_value",
+        Kind::Store => "store_package",
+        Kind::OldVer => "old_versions",
+    }
+}
+
+/// Snapshots and removes StartupApproved flags ("enabled/disabled in Task Manager") of
+/// deleted Startup shortcuts.
+fn drop_approved(
+    it: &Item,
+    profiles: &[Profile],
+    session: &mut QuarantineSession,
+    logger: &mut Logger,
+) {
     let Some(pi) = it.profile else { return };
     let Some(sep) = it.path.rfind('\\') else {
         return;
@@ -31,21 +127,40 @@ fn drop_approved(it: &Item, profiles: &[Profile]) {
     };
     for v in win::reg_enum_values(k.raw()) {
         if util::path_match_spec(&v.name, mask) {
-            let _ = win::reg_delete_value(k.raw(), &v.name);
+            if session.snapshot_reg_value(root, &key, &v.name) {
+                if !win::reg_delete_value(k.raw(), &v.name) {
+                    logger.log("  startup approved delete failed");
+                }
+            } else {
+                logger.log("  startup approved snapshot failed");
+            }
         }
     }
 }
 
-fn clean_run(it: &Item, logger: &mut Logger, stats: &mut DeleteStats) {
+fn clean_run(
+    it: &Item,
+    session: &mut QuarantineSession,
+    logger: &mut Logger,
+    stats: &mut DeleteStats,
+) -> bool {
     let rv = it.run_value.as_deref().unwrap_or("");
     let Some(k) = RegKey::open(it.root, &it.path, KEY_SET_VALUE) else {
         logger.log("  access denied (administrator rights required)");
         stats.failed += 1;
-        return;
+        return false;
     };
+    if !session.snapshot_reg_value(it.root, &it.path, rv) {
+        logger.log("  value snapshot failed");
+        stats.failed += 1;
+        drop(k);
+        return false;
+    }
+    let mut ok = true;
     if !win::reg_delete_value(k.raw(), rv) {
         logger.log("  value delete failed");
         stats.failed += 1;
+        ok = false;
     }
     drop(k);
     if !it.path.contains("RunOnce") {
@@ -58,16 +173,24 @@ fn clean_run(it: &Item, logger: &mut Logger, stats: &mut DeleteStats) {
         } else {
             ""
         };
+        let access = REG_SAM_FLAGS(KEY_QUERY_VALUE.0 | KEY_SET_VALUE.0);
         for sa in [
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run",
             r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32",
         ] {
             let q = format!("{pre}{sa}");
-            if let Some(k2) = RegKey::open(it.root, &q, KEY_SET_VALUE) {
-                let _ = win::reg_delete_value(k2.raw(), rv);
+            if let Some(k2) = RegKey::open(it.root, &q, access) {
+                for v in win::reg_enum_values(k2.raw()) {
+                    if v.name.eq_ignore_ascii_case(rv)
+                        && session.snapshot_reg_value(it.root, &q, &v.name)
+                    {
+                        let _ = win::reg_delete_value(k2.raw(), &v.name);
+                    }
+                }
             }
         }
     }
+    ok
 }
 
 fn store_remove_command(pfn: &str, sid: &str, all: bool) -> String {
@@ -102,6 +225,30 @@ fn clean_store(it: &Item, profiles: &[Profile], all: bool, stats: &mut DeleteSta
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn emit_detail(
+    detail: &mut dyn FnMut(CleanUpdate),
+    done: usize,
+    total: usize,
+    label: &str,
+    files: u64,
+    bytes: u64,
+    item_bytes: u64,
+) {
+    detail(CleanUpdate {
+        done_items: done,
+        total_items: total,
+        label: label.to_string(),
+        files,
+        bytes,
+        item_bytes,
+    });
+}
+
+fn dir_walk(path: &str) -> fsops::SizeWalk {
+    fsops::dir_size_detailed(path, None, false, &mut |_, _| {})
+}
+
 /// Deletes all found & checked items of `items`, reporting status lines to `status`.
 pub fn clean_all(
     items: &[Item],
@@ -124,20 +271,41 @@ pub fn clean_all_with_progress(
     status: &mut dyn FnMut(&str),
     progress: &mut dyn FnMut(usize, usize),
 ) -> DeleteStats {
-    clean_impl(items, profiles, lang, all, exe_dir, true, status, progress)
+    let opts = CleanOptions {
+        lang,
+        all,
+        kill_processes: true,
+        ..CleanOptions::default()
+    };
+    clean_with_options(
+        items,
+        profiles,
+        exe_dir,
+        &opts,
+        status,
+        progress,
+        &mut |_| {},
+    )
+    .stats
 }
 
-#[allow(clippy::too_many_arguments)]
-fn clean_impl(
+/// Runs a cleanup with quarantine, cancellation and detailed progress/report support.
+/// `progress` is called with `(done, total)` first as `(0, total)` and after every item.
+/// `detail` receives live item/file/byte progress for the work bar and detail line.
+pub fn clean_with_options(
     items: &[Item],
     profiles: &[Profile],
-    lang: usize,
-    all: bool,
     exe_dir: &str,
-    kill_processes: bool,
+    opts: &CleanOptions,
     status: &mut dyn FnMut(&str),
     progress: &mut dyn FnMut(usize, usize),
-) -> DeleteStats {
+    detail: &mut dyn FnMut(CleanUpdate),
+) -> CleanOutcome {
+    let lang = opts.lang;
+    let mut outcome = CleanOutcome {
+        log_path: format!("{exe_dir}\\rbxclean.log"),
+        ..CleanOutcome::default()
+    };
     let mut logger = Logger::new();
     logger.open(exe_dir);
     logger.log("=== cleanup ===");
@@ -145,72 +313,405 @@ fn clean_impl(
     let total = items.iter().filter(|it| it.found && it.checked).count();
     let mut done = 0usize;
     progress(0, total);
+    emit_detail(detail, 0, total, "", 0, 0, 0);
+
+    let is_cancelled = || {
+        opts.cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+    };
 
     status(i18n::t(lang, sid::CLOSING));
-    if kill_processes {
+    if !is_cancelled() && opts.kill_processes {
         proc::close_roblox();
     }
+
+    let qroot = opts
+        .quarantine_root
+        .clone()
+        .unwrap_or_else(crate::quarantine::default_root);
+    let mut session = match QuarantineSession::create_at(&qroot) {
+        Ok(s) => Some(s),
+        Err(_) => {
+            logger.log("  quarantine folder could not be created");
+            None
+        }
+    };
 
     for it in items {
         if !it.found || !it.checked {
             continue;
         }
-        let line = i18n::tf(lang, sid::DELETING, &[Arg::S(&it.label(lang))]);
+        if is_cancelled() {
+            outcome.cancelled = true;
+            break;
+        }
+        let label = it.label(lang);
+        let line = i18n::tf(lang, sid::DELETING, &[Arg::S(&label)]);
         status(&line);
         logger.log(&it.path);
+
+        let failed_before = stats.failed;
+        let pending_before = stats.pending;
+        let item_bytes_total = it.size;
+        let mut moved_bytes = 0u64;
+        let mut moved_files = 0u64;
+        let mut refused = false;
+        let mut attempted = false;
+        let mut succeeded = false;
+
+        emit_detail(detail, done, total, &label, 0, 0, item_bytes_total);
+
         match it.kind {
             Kind::Reg => {
-                if !win::reg_delete_tree(it.root, &it.path) {
-                    logger.log("  key delete failed");
+                attempted = true;
+                match session.as_mut() {
+                    Some(s) => {
+                        if s.snapshot_reg_tree(it.root, &it.path) {
+                            if win::reg_delete_tree(it.root, &it.path) {
+                                succeeded = true;
+                            } else {
+                                logger.log("  key delete failed");
+                                stats.failed += 1;
+                            }
+                        } else {
+                            logger.log("  key snapshot failed");
+                            stats.failed += 1;
+                        }
+                    }
+                    None => {
+                        logger.log("  quarantine unavailable");
+                        stats.failed += 1;
+                    }
+                }
+            }
+            Kind::Run => {
+                attempted = true;
+                match session.as_mut() {
+                    Some(s) => succeeded = clean_run(it, s, &mut logger, &mut stats),
+                    None => {
+                        logger.log("  quarantine unavailable");
+                        stats.failed += 1;
+                    }
+                }
+            }
+            Kind::Store => {
+                attempted = true;
+                logger.log("  Store package: removed permanently (not backed up)");
+                clean_store(it, profiles, opts.all, &mut stats);
+                succeeded = stats.failed == failed_before;
+            }
+            Kind::OldVer => {
+                if !util::safe_path(&it.path) {
+                    logger.log("  refused: path failed the safety check");
+                    refused = true;
+                } else if let Some(s) = session.as_mut() {
+                    attempted = true;
+                    for child in fsops::old_version_dirs(&it.path) {
+                        let walk = dir_walk(&child);
+                        let mut copied_now = 0u64;
+                        let ok = s.store_path_with_progress(&child, &mut |n| {
+                            copied_now += n;
+                            emit_detail(
+                                detail,
+                                done,
+                                total,
+                                &label,
+                                moved_files,
+                                moved_bytes + copied_now.min(walk.bytes.max(copied_now)),
+                                item_bytes_total,
+                            );
+                        });
+                        if ok {
+                            let added = if copied_now > 0 {
+                                copied_now
+                            } else {
+                                walk.bytes
+                            };
+                            moved_bytes += added;
+                            moved_files += walk.files;
+                            emit_detail(
+                                detail,
+                                done,
+                                total,
+                                &label,
+                                moved_files,
+                                moved_bytes,
+                                item_bytes_total,
+                            );
+                        } else {
+                            logger.log(&format!("  move failed: {child}"));
+                            stats.failed += 1;
+                        }
+                    }
+                    succeeded = stats.failed == failed_before;
+                } else {
+                    logger.log("  quarantine unavailable");
                     stats.failed += 1;
                 }
             }
-            Kind::Run => clean_run(it, &mut logger, &mut stats),
-            Kind::Store => clean_store(it, profiles, all, &mut stats),
-            Kind::OldVer => {
-                if util::safe_path(&it.path) {
-                    fsops::old_versions(&it.path, true, &mut stats);
-                } else {
-                    logger.log("  refused: path failed the safety check");
-                }
-            }
             Kind::Glob => {
-                if util::safe_path(&it.path) {
-                    fsops::del_glob(&it.path, &mut stats);
-                    if util::contains_ignore_ascii_case(&it.path, "\\Startup\\") {
-                        drop_approved(it, profiles);
-                    }
-                } else {
+                if !util::safe_path(&it.path) {
                     logger.log("  refused: path failed the safety check");
+                    refused = true;
+                } else if let Some(s) = session.as_mut() {
+                    attempted = true;
+                    if let Some(sep) = it.path.rfind('\\') {
+                        let dir = &it.path[..sep];
+                        for e in win::find_files(&it.path, false) {
+                            if e.is_dir() {
+                                continue;
+                            }
+                            let full = format!("{dir}\\{}", e.name);
+                            let mut copied_now = 0u64;
+                            let ok = s.store_path_with_progress(&full, &mut |n| {
+                                copied_now += n;
+                                emit_detail(
+                                    detail,
+                                    done,
+                                    total,
+                                    &label,
+                                    moved_files,
+                                    moved_bytes + copied_now.min(e.size.max(copied_now)),
+                                    item_bytes_total,
+                                );
+                            });
+                            if ok {
+                                moved_bytes += if copied_now > 0 { copied_now } else { e.size };
+                                moved_files += 1;
+                                emit_detail(
+                                    detail,
+                                    done,
+                                    total,
+                                    &label,
+                                    moved_files,
+                                    moved_bytes,
+                                    item_bytes_total,
+                                );
+                            } else {
+                                logger.log(&format!("  move failed: {full}"));
+                                stats.failed += 1;
+                            }
+                        }
+                        if util::contains_ignore_ascii_case(&it.path, "\\Startup\\") {
+                            drop_approved(it, profiles, s, &mut logger);
+                        }
+                    }
+                    succeeded = stats.failed == failed_before;
+                } else {
+                    logger.log("  quarantine unavailable");
+                    stats.failed += 1;
                 }
             }
             Kind::Path => {
                 if let Some(attrs) = win::path_attrs(&it.path) {
                     if !util::safe_path(&it.path) {
                         logger.log("  refused: path failed the safety check");
-                    } else if attrs & win::ATTR_REPARSE_POINT != 0 {
-                        if attrs & win::ATTR_DIRECTORY != 0 {
-                            let _ = win::remove_dir_raw(&it.path);
+                        refused = true;
+                    } else if let Some(s) = session.as_mut() {
+                        attempted = true;
+                        if attrs & win::ATTR_REPARSE_POINT != 0 {
+                            let mut copied_now = 0u64;
+                            let ok = s.store_path_with_progress(&it.path, &mut |n| {
+                                copied_now += n;
+                                emit_detail(
+                                    detail,
+                                    done,
+                                    total,
+                                    &label,
+                                    moved_files,
+                                    moved_bytes + copied_now,
+                                    item_bytes_total,
+                                );
+                            });
+                            if ok {
+                                moved_bytes += if copied_now > 0 { copied_now } else { it.size };
+                                moved_files += 1;
+                                succeeded = true;
+                            } else {
+                                logger.log("  move failed");
+                                stats.failed += 1;
+                            }
+                        } else if attrs & win::ATTR_DIRECTORY != 0 && it.keep.is_some() {
+                            let dir = it.path.clone();
+                            let mut kept = false;
+                            let mut all_ok = true;
+                            for e in win::find_files(&format!("{dir}\\*"), false) {
+                                if e.name == "." || e.name == ".." {
+                                    continue;
+                                }
+                                if util::in_keep(&e.name, it.keep) {
+                                    kept = true;
+                                    continue;
+                                }
+                                let child = format!("{dir}\\{}", e.name);
+                                let (bytes, files) = if e.is_dir() && !e.is_reparse() {
+                                    let w = dir_walk(&child);
+                                    (w.bytes, w.files)
+                                } else {
+                                    (e.size, 1)
+                                };
+                                let mut copied_now = 0u64;
+                                let ok = s.store_path_with_progress(&child, &mut |n| {
+                                    copied_now += n;
+                                    emit_detail(
+                                        detail,
+                                        done,
+                                        total,
+                                        &label,
+                                        moved_files,
+                                        moved_bytes + copied_now.min(bytes.max(copied_now)),
+                                        item_bytes_total,
+                                    );
+                                });
+                                if ok {
+                                    moved_bytes += if copied_now > 0 { copied_now } else { bytes };
+                                    moved_files += files;
+                                    emit_detail(
+                                        detail,
+                                        done,
+                                        total,
+                                        &label,
+                                        moved_files,
+                                        moved_bytes,
+                                        item_bytes_total,
+                                    );
+                                } else {
+                                    logger.log(&format!("  move failed: {child}"));
+                                    stats.failed += 1;
+                                    all_ok = false;
+                                }
+                            }
+                            if !kept
+                                && win::path_attrs(&dir).is_some()
+                                && !win::remove_dir_raw(&dir)
+                            {
+                                logger.log("  folder remove failed");
+                                stats.failed += 1;
+                                all_ok = false;
+                            }
+                            succeeded = all_ok;
+                        } else if attrs & win::ATTR_DIRECTORY != 0 {
+                            let walk = dir_walk(&it.path);
+                            let (bytes, files) = if it.size > 0 || it.files > 0 {
+                                (it.size.max(walk.bytes), it.files.max(walk.files))
+                            } else {
+                                (walk.bytes, walk.files)
+                            };
+                            let mut copied_now = 0u64;
+                            let ok = s.store_path_with_progress(&it.path, &mut |n| {
+                                copied_now += n;
+                                emit_detail(
+                                    detail,
+                                    done,
+                                    total,
+                                    &label,
+                                    moved_files,
+                                    moved_bytes + copied_now.min(bytes.max(copied_now)),
+                                    item_bytes_total,
+                                );
+                            });
+                            if ok {
+                                moved_bytes += if copied_now > 0 { copied_now } else { bytes };
+                                moved_files += files;
+                                succeeded = true;
+                            } else {
+                                logger.log("  move failed");
+                                stats.failed += 1;
+                            }
                         } else {
-                            fsops::del_file(&it.path, &mut stats);
+                            let bytes = it
+                                .size
+                                .max(win::path_attrs_size(&it.path).map(|(_, s)| s).unwrap_or(0));
+                            let mut copied_now = 0u64;
+                            let ok = s.store_path_with_progress(&it.path, &mut |n| {
+                                copied_now += n;
+                                emit_detail(
+                                    detail,
+                                    done,
+                                    total,
+                                    &label,
+                                    moved_files,
+                                    moved_bytes + copied_now.min(bytes.max(copied_now)),
+                                    item_bytes_total,
+                                );
+                            });
+                            if ok {
+                                moved_bytes += if copied_now > 0 { copied_now } else { bytes };
+                                moved_files += 1;
+                                succeeded = true;
+                            } else {
+                                logger.log("  move failed");
+                                stats.failed += 1;
+                            }
                         }
-                    } else if attrs & win::ATTR_DIRECTORY != 0 {
-                        fsops::del_tree(&it.path, it.keep, true, &mut stats);
                     } else {
-                        fsops::del_file(&it.path, &mut stats);
+                        logger.log("  quarantine unavailable");
+                        stats.failed += 1;
                     }
                 }
             }
         }
+
+        let failed_delta = stats.failed - failed_before;
+        let pending_delta = stats.pending - pending_before;
+        let status = if refused {
+            ItemStatus::Refused
+        } else if failed_delta > 0 {
+            ItemStatus::Failed
+        } else if pending_delta > 0 {
+            ItemStatus::PendingReboot
+        } else if succeeded || (attempted && moved_bytes > 0) {
+            ItemStatus::Removed
+        } else {
+            ItemStatus::Skipped
+        };
+        if status == ItemStatus::Removed {
+            outcome.removed_items += 1;
+            outcome.removed_bytes += moved_bytes;
+        }
+        outcome.records.push(CleanRecord {
+            label: label.clone(),
+            path: it.path.clone(),
+            kind: kind_name(it.kind),
+            size: moved_bytes,
+            files: moved_files,
+            status,
+            backup: None,
+        });
         done += 1;
+        // The item is complete: pass `item_bytes = 0` so callers do not count a
+        // sub-item fraction for an already-completed item.
+        emit_detail(detail, done, total, &label, moved_files, moved_bytes, 0);
         progress(done, total);
     }
+
+    if outcome.cancelled || is_cancelled() {
+        outcome.cancelled = true;
+        logger.log("=== cancelled ===");
+    }
+
+    if let Some(s) = session.take()
+        && let Some(dir) = s.finish()
+    {
+        logger.log(&format!("backup: {dir}"));
+        outcome.quarantine_dir = Some(dir);
+    }
+    if let Some(dir) = outcome.quarantine_dir.as_ref() {
+        for rec in &mut outcome.records {
+            if rec.status == ItemStatus::Removed && rec.kind != "store_package" {
+                rec.backup = Some(dir.clone());
+            }
+        }
+    }
+
     logger.log(&format!(
         "=== done: failed {}, pending reboot {} ===",
         stats.failed, stats.pending
     ));
     logger.close();
-    stats
+    outcome.stats = stats;
+    outcome
 }
 
 #[cfg(test)]
@@ -233,6 +734,7 @@ mod tests {
             keep: None,
             path: path.to_string(),
             size: 0,
+            files: 0,
             root: Root::Hkcu,
             run_value: None,
             profile: None,
@@ -260,19 +762,24 @@ mod tests {
         exe_dir: &str,
         all: bool,
     ) -> (DeleteStats, Vec<String>) {
+        let q = TempDir::new("clean_q");
+        let opts = CleanOptions {
+            all,
+            quarantine_root: Some(std::path::PathBuf::from(q.str())),
+            ..CleanOptions::default()
+        };
         let mut statuses = Vec::new();
         let mut cb = |line: &str| statuses.push(line.to_string());
-        let stats = clean_impl(
+        let outcome = clean_with_options(
             items,
             profiles,
-            0,
-            all,
             exe_dir,
-            false,
+            &opts,
             &mut cb,
             &mut |_, _| {},
+            &mut |_| {},
         );
-        (stats, statuses)
+        (outcome.stats, statuses)
     }
 
     #[test]
@@ -295,20 +802,35 @@ mod tests {
         ];
 
         let exe = TempDir::new("clean_progress_exe");
+        let q = TempDir::new("clean_progress_q");
+        let opts = CleanOptions {
+            quarantine_root: Some(std::path::PathBuf::from(q.str())),
+            ..CleanOptions::default()
+        };
         let mut progress = Vec::new();
-        let stats = clean_impl(
+        let outcome = clean_with_options(
             &items,
             &[],
-            0,
-            false,
             &exe.str(),
-            false,
+            &opts,
             &mut |_| {},
             &mut |done, total| progress.push((done, total)),
+            &mut |_| {},
         );
+        let stats = outcome.stats;
 
         assert_eq!(stats.failed, 0);
         assert_eq!(progress, vec![(0, 4), (1, 4), (2, 4), (3, 4), (4, 4)]);
+        assert_eq!(outcome.removed_items, 3);
+        assert_eq!(outcome.removed_bytes, 60);
+        assert!(outcome.quarantine_dir.is_some());
+        assert_eq!(outcome.records.len(), 4);
+        assert_eq!(outcome.records[0].status, ItemStatus::Removed);
+        assert_eq!(outcome.records[0].size, 10);
+        assert_eq!(outcome.records[0].files, 1);
+        assert_eq!(outcome.records[1].size, 20);
+        assert_eq!(outcome.records[2].size, 30);
+        assert_eq!(outcome.records[3].status, ItemStatus::Skipped);
         assert!(!roblox.join("logs").exists());
         assert!(!roblox.join("Downloads").exists());
         assert!(!roblox.join("rbx-storage").exists());
