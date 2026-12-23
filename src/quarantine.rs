@@ -7,8 +7,10 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use crate::fsops::{self, DeleteStats};
+use crate::settings::Settings;
 use crate::util;
 use crate::win::{self, RegKey, Root};
 use windows::Win32::System::Registry::{KEY_QUERY_VALUE, KEY_READ, REG_VALUE_TYPE};
@@ -21,8 +23,28 @@ pub fn default_root() -> PathBuf {
     {
         return PathBuf::from(v);
     }
+    if let Some(custom) = Settings::load().quarantine_root() {
+        return custom;
+    }
     let local = win::expand_env("%LOCALAPPDATA%");
     PathBuf::from(local).join("rbxclean").join("quarantine")
+}
+
+/// Summary of one quarantine session for the manager UI and CLI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionInfo {
+    pub name: String,
+    pub path: PathBuf,
+    /// Human-readable timestamp parsed from the session folder name (or the name itself).
+    pub date: String,
+    pub items: usize,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PruneReport {
+    pub removed: usize,
+    pub freed: u64,
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -524,19 +546,23 @@ pub fn has_backup_in(root: &Path) -> bool {
     !list_sessions_in(root).is_empty()
 }
 
+fn restore_session_dir(session: &Path) -> RestoreStats {
+    let ops = parse_manifest(&session.join("manifest.txt"));
+    if ops.is_empty() {
+        let _ = fs::remove_dir_all(session);
+        return RestoreStats::default();
+    }
+    let stats = restore_ops(session, &ops);
+    if stats.failed == 0 {
+        let _ = fs::remove_dir_all(session);
+    }
+    stats
+}
+
 pub fn restore_latest_in(root: &Path) -> Option<RestoreStats> {
     let sessions = list_sessions_in(root);
     let session = sessions.last()?.clone();
-    let ops = parse_manifest(&session.join("manifest.txt"));
-    if ops.is_empty() {
-        let _ = fs::remove_dir_all(&session);
-        return Some(RestoreStats::default());
-    }
-    let stats = restore_ops(&session, &ops);
-    if stats.failed == 0 {
-        let _ = fs::remove_dir_all(&session);
-    }
-    Some(stats)
+    Some(restore_session_dir(&session))
 }
 
 pub fn has_backup() -> bool {
@@ -545,6 +571,162 @@ pub fn has_backup() -> bool {
 
 pub fn restore_latest() -> Option<RestoreStats> {
     restore_latest_in(&default_root())
+}
+
+pub fn parse_session_date(name: &str) -> String {
+    let b = name.as_bytes();
+    if b.len() >= 15
+        && b[..8].iter().all(u8::is_ascii_digit)
+        && b[8] == b'-'
+        && b[9..15].iter().all(u8::is_ascii_digit)
+    {
+        format!(
+            "{}-{}-{} {}:{}:{}",
+            &name[0..4],
+            &name[4..6],
+            &name[6..8],
+            &name[9..11],
+            &name[11..13],
+            &name[13..15]
+        )
+    } else {
+        name.to_string()
+    }
+}
+
+fn session_time(session: &Path) -> Option<SystemTime> {
+    fs::metadata(session.join("manifest.txt"))
+        .and_then(|m| m.modified())
+        .or_else(|_| fs::metadata(session).and_then(|m| m.modified()))
+        .ok()
+}
+
+fn session_info(session: &Path) -> SessionInfo {
+    let name = session
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let items = parse_manifest(&session.join("manifest.txt")).len();
+    let bytes = fsops::dir_size(&session.to_string_lossy(), None, false);
+    SessionInfo {
+        date: parse_session_date(&name),
+        name,
+        path: session.to_path_buf(),
+        items,
+        bytes,
+    }
+}
+
+pub fn list_sessions_info_in(root: &Path) -> Vec<SessionInfo> {
+    list_sessions_in(root)
+        .iter()
+        .map(|dir| session_info(dir))
+        .collect()
+}
+
+pub fn list_sessions_info() -> Vec<SessionInfo> {
+    list_sessions_info_in(&default_root())
+}
+
+fn find_session(root: &Path, name: &str) -> Option<PathBuf> {
+    if name.is_empty() || name.contains(['\\', '/']) || name.contains("..") {
+        return None;
+    }
+    list_sessions_in(root)
+        .into_iter()
+        .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == name))
+}
+
+/// Restores a specific session by folder name. Removes the session on full success.
+pub fn restore_session_in(root: &Path, name: &str) -> Option<RestoreStats> {
+    let session = find_session(root, name)?;
+    Some(restore_session_dir(&session))
+}
+
+/// Permanently deletes one session folder. Returns true when it was removed.
+pub fn delete_session_in(root: &Path, name: &str) -> bool {
+    let Some(session) = find_session(root, name) else {
+        return false;
+    };
+    fs::remove_dir_all(&session).is_ok()
+}
+
+/// Permanently deletes every quarantine session. Returns the number removed.
+pub fn clear_in(root: &Path) -> usize {
+    let mut removed = 0usize;
+    for session in list_sessions_in(root) {
+        if fs::remove_dir_all(&session).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+pub fn clear() -> usize {
+    clear_in(&default_root())
+}
+
+/// Removes sessions older than `max_age_days` and then the oldest sessions until
+/// the remaining ones fit in `max_size_mb` (the newest session is always kept).
+/// Zero disables the corresponding limit.
+pub fn prune_in(root: &Path, max_age_days: u32, max_size_mb: u32) -> PruneReport {
+    let mut report = PruneReport::default();
+    if max_age_days == 0 && max_size_mb == 0 {
+        return report;
+    }
+    let mut remaining = list_sessions_in(root);
+    if max_age_days > 0 {
+        let now = SystemTime::now();
+        let max_age = Duration::from_secs(max_age_days as u64 * 86_400);
+        let mut kept = Vec::with_capacity(remaining.len());
+        for session in remaining {
+            let expired = session_time(&session)
+                .and_then(|t| now.duration_since(t).ok())
+                .is_some_and(|age| age > max_age);
+            if expired {
+                let bytes = fsops::dir_size(&session.to_string_lossy(), None, false);
+                if fs::remove_dir_all(&session).is_ok() {
+                    report.removed += 1;
+                    report.freed += bytes;
+                } else {
+                    kept.push(session);
+                }
+            } else {
+                kept.push(session);
+            }
+        }
+        remaining = kept;
+    }
+    if max_size_mb > 0 && remaining.len() > 1 {
+        let limit = max_size_mb as u64 * 1024 * 1024;
+        let sizes: Vec<u64> = remaining
+            .iter()
+            .map(|s| fsops::dir_size(&s.to_string_lossy(), None, false))
+            .collect();
+        let mut total: u64 = sizes.iter().sum();
+        let newest = remaining.len() - 1;
+        let mut remove_idx: Vec<usize> = Vec::new();
+        for (i, &size) in sizes.iter().enumerate() {
+            if total <= limit || i == newest {
+                break;
+            }
+            remove_idx.push(i);
+            total = total.saturating_sub(size);
+        }
+        for i in remove_idx {
+            if fs::remove_dir_all(&remaining[i]).is_ok() {
+                report.removed += 1;
+                report.freed += sizes[i];
+            }
+        }
+    }
+    report
+}
+
+/// Attempts to prune the default quarantine folder using the persisted settings.
+pub fn prune_from_settings() -> PruneReport {
+    let s = Settings::load();
+    prune_in(&default_root(), s.max_age_days, s.max_size_mb)
 }
 
 #[cfg(test)]
@@ -775,5 +957,163 @@ mod tests {
 
         // Sanity check that the string type used above is the expected REG_SZ.
         let _ = REG_SZ;
+    }
+
+    #[test]
+    fn session_dates_format_timestamps() {
+        assert_eq!(parse_session_date("20261223-142501"), "2026-12-23 14:25:01");
+        assert_eq!(
+            parse_session_date("20261223-142501-2"),
+            "2026-12-23 14:25:01"
+        );
+        assert_eq!(parse_session_date("custom-name"), "custom-name");
+        assert_eq!(parse_session_date("2026122-142501"), "2026122-142501");
+    }
+
+    #[test]
+    fn session_info_lists_items_and_sizes() {
+        let root = TempDir::new("q_info_root");
+        let qroot = root.join("q");
+        let f1 = root.join("Roblox").join("one.log");
+        testutil::write_file(&f1, 100);
+        let mut s1 = QuarantineSession::create_at(&qroot).unwrap();
+        assert!(s1.store_path(&f1.to_string_lossy()));
+        let d1 = s1.finish().unwrap();
+        let f2 = root.join("Roblox").join("two.log");
+        testutil::write_file(&f2, 200);
+        let mut s2 = QuarantineSession::create_at(&qroot).unwrap();
+        assert!(s2.store_path(&f2.to_string_lossy()));
+        let d2 = s2.finish().unwrap();
+
+        let infos = list_sessions_info_in(&qroot);
+        assert_eq!(infos.len(), 2);
+        assert_eq!(infos[0].path.to_string_lossy(), d1.as_str());
+        assert_eq!(infos[0].items, 1);
+        assert!(infos[0].bytes >= 100);
+        assert_eq!(infos[1].path.to_string_lossy(), d2.as_str());
+        assert_eq!(infos[1].items, 1);
+        assert!(infos[1].bytes >= 200);
+        assert!(infos[0].date.contains('-'));
+    }
+
+    #[test]
+    fn delete_clear_and_restore_specific_session() {
+        let root = TempDir::new("q_manage_root");
+        let qroot = root.join("q");
+        let a = root.join("Roblox").join("a.log");
+        let b = root.join("Roblox").join("b.log");
+        let c = root.join("Roblox").join("c.log");
+        testutil::write_file(&a, 5);
+        testutil::write_file(&b, 6);
+        testutil::write_file(&c, 7);
+        let mut s1 = QuarantineSession::create_at(&qroot).unwrap();
+        assert!(s1.store_path(&a.to_string_lossy()));
+        let _d1 = s1.finish().unwrap();
+        let mut s2 = QuarantineSession::create_at(&qroot).unwrap();
+        assert!(s2.store_path(&b.to_string_lossy()));
+        let d2 = s2.finish().unwrap();
+        let mut s3 = QuarantineSession::create_at(&qroot).unwrap();
+        assert!(s3.store_path(&c.to_string_lossy()));
+        let _d3 = s3.finish().unwrap();
+
+        assert_eq!(list_sessions_in(&qroot).len(), 3);
+        assert!(!delete_session_in(&qroot, "../nope"));
+        assert!(!delete_session_in(&qroot, "missing"));
+        let d2_name = Path::new(&d2)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(delete_session_in(&qroot, &d2_name));
+        assert_eq!(list_sessions_in(&qroot).len(), 2);
+
+        // Restore the oldest session specifically (not the newest).
+        let oldest = list_sessions_info_in(&qroot)[0].name.clone();
+        let stats = restore_session_in(&qroot, &oldest).unwrap();
+        assert_eq!(stats.failed, 0);
+        assert_eq!(stats.restored, 1);
+        assert!(a.exists());
+        assert!(!b.exists());
+        assert!(!c.exists());
+        assert_eq!(list_sessions_in(&qroot).len(), 1);
+        assert!(restore_session_in(&qroot, "missing").is_none());
+
+        assert_eq!(clear_in(&qroot), 1);
+        assert!(!has_backup_in(&qroot));
+        assert_eq!(clear_in(&qroot), 0);
+    }
+
+    #[test]
+    fn prune_removes_old_and_oversized_sessions_but_keeps_newest() {
+        let root = TempDir::new("q_prune_root");
+        let qroot = root.join("q");
+        let mut names = Vec::new();
+        for i in 0..3 {
+            let f = root.join("Roblox").join(format!("f{i}.bin"));
+            testutil::write_file(&f, 300 * 1024);
+            let mut s = QuarantineSession::create_at(&qroot).unwrap();
+            assert!(s.store_path(&f.to_string_lossy()));
+            let d = s.finish().unwrap();
+            names.push(
+                Path::new(&d)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+
+        // Backdate the two oldest sessions and prune by age.
+        let old = SystemTime::now() - Duration::from_secs(40 * 86_400);
+        for name in &names[..2] {
+            let manifest = qroot.join(name).join("manifest.txt");
+            let file = fs::OpenOptions::new().write(true).open(&manifest).unwrap();
+            file.set_times(fs::FileTimes::new().set_modified(old))
+                .unwrap();
+        }
+        let r = prune_in(&qroot, 30, 0);
+        assert_eq!(r.removed, 2);
+        assert!(r.freed >= 2 * 300 * 1024);
+        let left = list_sessions_in(&qroot);
+        assert_eq!(left.len(), 1);
+        assert_eq!(
+            left[0].file_name().unwrap().to_string_lossy(),
+            names[2].as_str()
+        );
+
+        // Size pruning: two ~700 KiB sessions exceed a 1 MB limit, so the older one
+        // is dropped; the newest is never removed even if it alone exceeds the limit.
+        let root2 = TempDir::new("q_prune_size");
+        let qroot2 = root2.join("q");
+        let mut size_names = Vec::new();
+        for i in 0..2 {
+            let f = root2.join("Roblox").join(format!("s{i}.bin"));
+            testutil::write_file(&f, 700 * 1024);
+            let mut s = QuarantineSession::create_at(&qroot2).unwrap();
+            assert!(s.store_path(&f.to_string_lossy()));
+            let d = s.finish().unwrap();
+            size_names.push(
+                Path::new(&d)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+        let r = prune_in(&qroot2, 0, 1);
+        assert_eq!(r.removed, 1);
+        assert!(r.freed >= 700 * 1024);
+        let left = list_sessions_in(&qroot2);
+        assert_eq!(left.len(), 1);
+        assert_eq!(
+            left[0].file_name().unwrap().to_string_lossy(),
+            size_names[1].as_str()
+        );
+        let r = prune_in(&qroot2, 0, 1);
+        assert_eq!(r.removed, 0);
+        assert_eq!(list_sessions_in(&qroot2).len(), 1);
+        // Zero limits disable pruning entirely.
+        let r = prune_in(&qroot2, 0, 0);
+        assert_eq!(r.removed, 0);
     }
 }

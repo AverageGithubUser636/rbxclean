@@ -7,6 +7,7 @@ use crate::clean::{self, CleanOptions, CleanOutcome};
 use crate::items;
 use crate::quarantine;
 use crate::scan;
+use crate::settings::{self, Settings};
 use crate::util;
 use crate::win;
 
@@ -19,6 +20,11 @@ Usage:
   rbxclean --scan [--level N] [--all] [--json]
   rbxclean --clean --level N [--all] [--json]
   rbxclean --restore [--json]
+  rbxclean --quarantine list [--json]
+  rbxclean --quarantine restore <name> [--json]
+  rbxclean --quarantine delete <name> [--json]
+  rbxclean --quarantine clear [--json]
+  rbxclean --quarantine prune [--json]
   rbxclean --help | --version
 
 Options:
@@ -29,10 +35,12 @@ Options:
   -V, --version  Show the version
 
 Safety:
-  Removed files and registry data are moved to
-  %LOCALAPPDATA%\\rbxclean\\quarantine and can be restored with --restore
-  (or the Restore backup button). Store packages are removed permanently.
-  Danger items (level 4 Studio settings) are never cleaned by the CLI.
+  Removed files and registry data are moved to the quarantine folder
+  (default %LOCALAPPDATA%\\rbxclean\\quarantine, configurable in Settings)
+  and can be restored with --restore or the backup manager. Store packages
+  are removed permanently. Danger items (level 4 Studio settings) are never
+  cleaned by the CLI, and paths excluded in Settings are never removed.
+  `--quarantine prune` applies the retention limits from Settings.
 
 Exit codes:
   0  success
@@ -45,9 +53,42 @@ Exit codes:
 pub enum Command {
     Help,
     Version,
-    Scan { level: u8, all: bool, json: bool },
-    Clean { level: u8, all: bool, json: bool },
-    Restore { json: bool },
+    Scan {
+        level: u8,
+        all: bool,
+        json: bool,
+    },
+    Clean {
+        level: u8,
+        all: bool,
+        json: bool,
+    },
+    Restore {
+        json: bool,
+    },
+    QuarantineList {
+        json: bool,
+    },
+    QuarantineRestore {
+        name: String,
+        json: bool,
+    },
+    QuarantineDelete {
+        name: String,
+        json: bool,
+    },
+    QuarantineClear {
+        json: bool,
+    },
+    QuarantinePrune {
+        json: bool,
+    },
+    /// Hidden helper mode used by the in-app updater.
+    ApplyUpdate {
+        pid: u32,
+        target: String,
+        new_file: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +107,42 @@ fn parse_level(value: &str) -> Result<u8, String> {
     Ok(n)
 }
 
+fn parse_quarantine(args: &[String]) -> Result<Command, String> {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return Err(
+            "--quarantine requires a subcommand: list, restore <name>, delete <name>, clear, prune"
+                .into(),
+        );
+    };
+    let mut json = false;
+    let mut name: Option<String> = None;
+    for arg in &args[1..] {
+        if arg == "--json" {
+            json = true;
+        } else if arg.starts_with('-') {
+            return Err(format!("unknown option for --quarantine: {arg}"));
+        } else if matches!(sub, "restore" | "delete") && name.is_none() {
+            name = Some(arg.clone());
+        } else {
+            return Err(format!("unexpected argument for --quarantine {sub}: {arg}"));
+        }
+    }
+    match sub {
+        "list" => Ok(Command::QuarantineList { json }),
+        "restore" => Ok(Command::QuarantineRestore {
+            name: name.ok_or_else(|| "--quarantine restore requires a session name".to_string())?,
+            json,
+        }),
+        "delete" => Ok(Command::QuarantineDelete {
+            name: name.ok_or_else(|| "--quarantine delete requires a session name".to_string())?,
+            json,
+        }),
+        "clear" => Ok(Command::QuarantineClear { json }),
+        "prune" => Ok(Command::QuarantinePrune { json }),
+        other => Err(format!("unknown --quarantine subcommand: {other}")),
+    }
+}
+
 /// Parses command-line arguments (without the program name).
 pub fn parse_args(args: &[String]) -> Result<Parsed, String> {
     if args.is_empty() {
@@ -77,6 +154,20 @@ pub fn parse_args(args: &[String]) -> Result<Parsed, String> {
     match args[0].as_str() {
         "--help" | "-h" | "/?" => return Ok(Parsed::Cli(Command::Help)),
         "--version" | "-V" => return Ok(Parsed::Cli(Command::Version)),
+        "--quarantine" => return parse_quarantine(&args[1..]).map(Parsed::Cli),
+        "--apply-update" => {
+            if args.len() != 4 {
+                return Err("--apply-update requires <pid> <target> <new_file>".into());
+            }
+            let pid = args[1]
+                .parse::<u32>()
+                .map_err(|_| format!("invalid --apply-update pid: {}", args[1]))?;
+            return Ok(Parsed::Cli(Command::ApplyUpdate {
+                pid,
+                target: args[2].clone(),
+                new_file: args[3].clone(),
+            }));
+        }
         "--scan" | "--clean" | "--restore" => {}
         other => return Err(format!("unknown argument: {other}")),
     }
@@ -189,13 +280,14 @@ fn exe_dir() -> String {
 
 fn item_json(it: &items::Item, selected: bool) -> String {
     format!(
-        "{{\"label\":{},\"path\":{},\"kind\":{},\"level\":{},\"danger\":{},\"selected\":{},\"size_bytes\":{},\"files\":{}}}",
+        "{{\"label\":{},\"path\":{},\"kind\":{},\"level\":{},\"danger\":{},\"selected\":{},\"excluded\":{},\"size_bytes\":{},\"files\":{}}}",
         json_str(&it.label(0)),
         json_str(&it.path),
         json_str(clean::kind_name(it.kind)),
         it.level,
         it.danger,
         selected,
+        it.excluded,
         it.size,
         it.files
     )
@@ -205,10 +297,12 @@ fn cmd_scan(level: u8, all: bool, json: bool) -> i32 {
     if all && !win::is_elevated() {
         return fail(json, 3, "administrator rights required for --all");
     }
+    let settings = Settings::load();
     let mut set = items::build_targets(all);
     scan::scan_items_detailed(&mut set.items, 0, &mut |_| {});
+    settings::apply_exclusions(&mut set.items, &settings.exclusions);
     for it in set.items.iter_mut() {
-        it.checked = it.found && !it.danger && it.level <= level;
+        it.checked = it.found && !it.danger && !it.excluded && it.level <= level;
     }
     let shown: Vec<usize> = set
         .items
@@ -262,7 +356,9 @@ fn cmd_scan(level: u8, all: bool, json: bool) -> i32 {
     ));
     for &i in &shown {
         let it = &set.items[i];
-        let mark = if it.danger {
+        let mark = if it.excluded {
+            "x"
+        } else if it.danger {
             "!"
         } else if it.checked {
             "*"
@@ -280,6 +376,9 @@ fn cmd_scan(level: u8, all: bool, json: bool) -> i32 {
             it.level
         ));
         out_line(&format!("      {}", it.path));
+        if it.excluded {
+            out_line("      (excluded in settings: never removed)");
+        }
         if it.danger {
             out_line("      (danger: never cleaned by the CLI)");
         }
@@ -324,13 +423,15 @@ fn cmd_clean(level: u8, all: bool, json: bool) -> i32 {
     if all && !win::is_elevated() {
         return fail(json, 3, "administrator rights required for --all");
     }
+    let settings = Settings::load();
     let mut set = items::build_targets(all);
     scan::scan_items_detailed(&mut set.items, 0, &mut |_| {});
+    settings::apply_exclusions(&mut set.items, &settings.exclusions);
     let selected: Vec<items::Item> = set
         .items
         .iter_mut()
         .filter_map(|it| {
-            let sel = it.found && !it.danger && it.level <= level;
+            let sel = it.found && !it.danger && !it.excluded && it.level <= level;
             it.checked = sel;
             sel.then(|| it.clone())
         })
@@ -356,6 +457,11 @@ fn cmd_clean(level: u8, all: bool, json: bool) -> i32 {
         },
         &mut |_, _| {},
         &mut |_| {},
+    );
+    let _pruned = quarantine::prune_in(
+        &quarantine::default_root(),
+        settings.max_age_days,
+        settings.max_size_mb,
     );
 
     if json {
@@ -403,6 +509,114 @@ fn cmd_restore(json: bool) -> i32 {
     }
 }
 
+fn cmd_quarantine_list(json: bool) -> i32 {
+    let root = quarantine::default_root();
+    let sessions = quarantine::list_sessions_info_in(&root);
+    if json {
+        let items: Vec<String> = sessions
+            .iter()
+            .map(|s| {
+                format!(
+                    "{{\"name\":{},\"path\":{},\"date\":{},\"size_bytes\":{},\"items\":{}}}",
+                    json_str(&s.name),
+                    json_str(&s.path.to_string_lossy()),
+                    json_str(&s.date),
+                    s.bytes,
+                    s.items
+                )
+            })
+            .collect();
+        out_line(&format!(
+            "{{\"version\":{},\"root\":{},\"sessions\":[{}]}}",
+            json_str(env!("CARGO_PKG_VERSION")),
+            json_str(&root.to_string_lossy()),
+            items.join(",")
+        ));
+        return 0;
+    }
+    out_line(&format!("Quarantine root: {}", root.to_string_lossy()));
+    if sessions.is_empty() {
+        out_line("No backups.");
+        return 0;
+    }
+    for s in &sessions {
+        out_line(&format!(
+            "  {}  {}  {} item(s), {}",
+            s.date,
+            s.name,
+            s.items,
+            util::fmt_size(s.bytes, 0)
+        ));
+    }
+    0
+}
+
+fn cmd_quarantine_restore(name: &str, json: bool) -> i32 {
+    let root = quarantine::default_root();
+    match quarantine::restore_session_in(root.as_path(), name) {
+        None => fail(json, 1, &format!("backup not found: {name}")),
+        Some(stats) => {
+            if json {
+                out_line(&format!(
+                    "{{\"name\":{},\"restored\":{},\"failed\":{}}}",
+                    json_str(name),
+                    stats.restored,
+                    stats.failed
+                ));
+            } else {
+                out_line(&format!(
+                    "Restored: {}, failed: {}",
+                    stats.restored, stats.failed
+                ));
+            }
+            if stats.failed > 0 { 1 } else { 0 }
+        }
+    }
+}
+
+fn cmd_quarantine_delete(name: &str, json: bool) -> i32 {
+    let root = quarantine::default_root();
+    if quarantine::delete_session_in(&root, name) {
+        if json {
+            out_line(&format!("{{\"name\":{},\"deleted\":true}}", json_str(name)));
+        } else {
+            out_line(&format!("Deleted backup: {name}"));
+        }
+        0
+    } else {
+        fail(json, 1, &format!("backup not found: {name}"))
+    }
+}
+
+fn cmd_quarantine_clear(json: bool) -> i32 {
+    let removed = quarantine::clear();
+    if json {
+        out_line(&format!("{{\"removed\":{removed}}}"));
+    } else {
+        out_line(&format!("Deleted backups: {removed}"));
+    }
+    0
+}
+
+fn cmd_quarantine_prune(json: bool) -> i32 {
+    let s = Settings::load();
+    let root = quarantine::default_root();
+    let r = quarantine::prune_in(&root, s.max_age_days, s.max_size_mb);
+    if json {
+        out_line(&format!(
+            "{{\"removed\":{},\"freed_bytes\":{},\"max_age_days\":{},\"max_size_mb\":{}}}",
+            r.removed, r.freed, s.max_age_days, s.max_size_mb
+        ));
+    } else {
+        out_line(&format!(
+            "Pruned backups: {}, freed {}",
+            r.removed,
+            util::fmt_size(r.freed, 0)
+        ));
+    }
+    0
+}
+
 /// Executes a parsed CLI command and returns the process exit code.
 pub fn run_cli(cmd: Command) -> i32 {
     match cmd {
@@ -417,6 +631,22 @@ pub fn run_cli(cmd: Command) -> i32 {
         Command::Scan { level, all, json } => cmd_scan(level, all, json),
         Command::Clean { level, all, json } => cmd_clean(level, all, json),
         Command::Restore { json } => cmd_restore(json),
+        Command::QuarantineList { json } => cmd_quarantine_list(json),
+        Command::QuarantineRestore { name, json } => cmd_quarantine_restore(&name, json),
+        Command::QuarantineDelete { name, json } => cmd_quarantine_delete(&name, json),
+        Command::QuarantineClear { json } => cmd_quarantine_clear(json),
+        Command::QuarantinePrune { json } => cmd_quarantine_prune(json),
+        Command::ApplyUpdate {
+            pid,
+            target,
+            new_file,
+        } => {
+            if crate::update::apply_update_blocking(pid, &target, &new_file) {
+                0
+            } else {
+                1
+            }
+        }
     }
 }
 
@@ -484,6 +714,58 @@ mod tests {
     }
 
     #[test]
+    fn parses_quarantine_and_helper_commands() {
+        assert_eq!(
+            parse_args(&args(&["--quarantine", "list"])),
+            Ok(Parsed::Cli(Command::QuarantineList { json: false }))
+        );
+        assert_eq!(
+            parse_args(&args(&["--quarantine", "list", "--json"])),
+            Ok(Parsed::Cli(Command::QuarantineList { json: true }))
+        );
+        assert_eq!(
+            parse_args(&args(&[
+                "--quarantine",
+                "restore",
+                "20261223-101112",
+                "--json"
+            ])),
+            Ok(Parsed::Cli(Command::QuarantineRestore {
+                name: "20261223-101112".into(),
+                json: true
+            }))
+        );
+        assert_eq!(
+            parse_args(&args(&["--quarantine", "delete", "20261223-101112"])),
+            Ok(Parsed::Cli(Command::QuarantineDelete {
+                name: "20261223-101112".into(),
+                json: false
+            }))
+        );
+        assert_eq!(
+            parse_args(&args(&["--quarantine", "clear", "--json"])),
+            Ok(Parsed::Cli(Command::QuarantineClear { json: true }))
+        );
+        assert_eq!(
+            parse_args(&args(&["--quarantine", "prune"])),
+            Ok(Parsed::Cli(Command::QuarantinePrune { json: false }))
+        );
+        assert_eq!(
+            parse_args(&args(&[
+                "--apply-update",
+                "123",
+                r"C:\rbxclean.exe",
+                r"C:\x.new"
+            ])),
+            Ok(Parsed::Cli(Command::ApplyUpdate {
+                pid: 123,
+                target: r"C:\rbxclean.exe".into(),
+                new_file: r"C:\x.new".into()
+            }))
+        );
+    }
+
+    #[test]
     fn rejects_invalid_arguments() {
         assert!(parse_args(&args(&["--clean"])).is_err());
         assert!(parse_args(&args(&["--clean", "--level", "0"])).is_err());
@@ -494,6 +776,15 @@ mod tests {
         assert!(parse_args(&args(&["--restore", "--level", "1"])).is_err());
         assert!(parse_args(&args(&["--bogus"])).is_err());
         assert!(parse_args(&args(&["--scan", "--bogus"])).is_err());
+        assert!(parse_args(&args(&["--quarantine"])).is_err());
+        assert!(parse_args(&args(&["--quarantine", "bogus"])).is_err());
+        assert!(parse_args(&args(&["--quarantine", "restore"])).is_err());
+        assert!(parse_args(&args(&["--quarantine", "delete"])).is_err());
+        assert!(parse_args(&args(&["--quarantine", "list", "extra"])).is_err());
+        assert!(parse_args(&args(&["--quarantine", "restore", "a", "b"])).is_err());
+        assert!(parse_args(&args(&["--quarantine", "list", "--bogus"])).is_err());
+        assert!(parse_args(&args(&["--apply-update", "x", "a", "b"])).is_err());
+        assert!(parse_args(&args(&["--apply-update", "1", "a"])).is_err());
     }
 
     #[test]

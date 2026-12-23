@@ -28,6 +28,7 @@ fn scan_one(
     it.size = 0;
     it.files = 0;
     it.checked = false;
+    it.excluded = false;
     let label = it.label(lang);
     match it.kind {
         Kind::Reg => {
@@ -170,6 +171,7 @@ mod tests {
             danger: false,
             found: true,
             checked: true,
+            excluded: false,
             label: Label::Text(0),
             keep,
             path: path.into(),

@@ -166,6 +166,8 @@ pub mod profile;
 pub mod quarantine;
 pub mod report;
 pub mod scan;
+pub mod settings;
+pub mod sha256;
 pub mod theme;
 pub mod update;
 pub mod util;
@@ -221,7 +223,9 @@ fn run_gui(start_all: bool) {
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
 
-    let lang = i18n::detect_lang().min(NLANG - 1);
+    let lang = settings::Settings::load()
+        .lang_index()
+        .unwrap_or_else(|| i18n::detect_lang().min(NLANG - 1));
 
     let application = gpui_platform::application();
 

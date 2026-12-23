@@ -5,13 +5,16 @@ use std::mem::size_of;
 use std::sync::OnceLock;
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_SUCCESS, FILETIME, GENERIC_WRITE, GetLastError, HANDLE, HWND, WAIT_TIMEOUT,
+    CloseHandle, ERROR_SUCCESS, FILETIME, GENERIC_WRITE, GetLastError, HANDLE, HWND, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
-    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders,
-    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+    WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS,
+    WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetOption, WinHttpSetTimeouts,
 };
 use windows::Win32::Security::{
     AdjustTokenPrivileges, GetTokenInformation, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
@@ -24,7 +27,8 @@ use windows::Win32::Storage::FileSystem::{
     FILE_TYPE_DISK, FILE_TYPE_PIPE, FIND_FIRST_EX_FLAGS, FIND_FIRST_EX_LARGE_FETCH, FindClose,
     FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, GetFileAttributesExW,
     GetFileAttributesW, GetFileExInfoStandard, GetFileType, INVALID_FILE_ATTRIBUTES,
-    MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, OPEN_EXISTING, RemoveDirectoryW, SetFileAttributesW,
+    MOVEFILE_COPY_ALLOWED, MOVEFILE_DELAY_UNTIL_REBOOT, MOVEFILE_REPLACE_EXISTING,
+    MOVEFILE_WRITE_THROUGH, MoveFileExW, OPEN_EXISTING, RemoveDirectoryW, SetFileAttributesW,
     WIN32_FILE_ATTRIBUTE_DATA, WIN32_FIND_DATAW, WriteFile,
 };
 use windows::Win32::System::Console::{
@@ -42,8 +46,9 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::OpenProcessToken;
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessW, GetCurrentProcess, GetExitCodeProcess, PROCESS_INFORMATION,
-    STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    CREATE_NO_WINDOW, CreateProcessW, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess,
+    OpenProcess, PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, STARTUPINFOW, TerminateProcess,
+    WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{SHGetFolderPathW, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -634,6 +639,84 @@ pub fn create_process_wait(cmd: &str, timeout_ms: u32) -> u32 {
     ec
 }
 
+/// Replaces `dest` with `src`, copying across volumes if needed.
+pub fn move_replace(src: &str, dest: &str) -> bool {
+    let s = to_wide(src);
+    let d = to_wide(dest);
+    unsafe {
+        MoveFileExW(
+            PCWSTR(s.as_ptr()),
+            PCWSTR(d.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH | MOVEFILE_COPY_ALLOWED,
+        )
+        .is_ok()
+    }
+}
+
+pub fn current_pid() -> u32 {
+    unsafe { GetCurrentProcessId() }
+}
+
+/// Waits for `pid` to exit. Returns true when the process has exited (or no longer exists).
+pub fn wait_process_exit(pid: u32, timeout_ms: u32) -> bool {
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
+        return true;
+    };
+    let wait = unsafe { WaitForSingleObject(handle, timeout_ms) };
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    wait == WAIT_OBJECT_0
+}
+
+/// Starts a process without waiting for it. Arguments are quoted for Windows paths.
+pub fn spawn_process(exe: &str, args: &[&str]) -> bool {
+    let mut cmd: Vec<u16> = Vec::new();
+    let push_quoted = |cmd: &mut Vec<u16>, arg: &str| {
+        cmd.push(b'"' as u16);
+        for c in arg.encode_utf16() {
+            if c == b'"' as u16 {
+                cmd.push(b'\\' as u16);
+            }
+            cmd.push(c);
+        }
+        cmd.push(b'"' as u16);
+    };
+    push_quoted(&mut cmd, exe);
+    for a in args {
+        cmd.push(b' ' as u16);
+        push_quoted(&mut cmd, a);
+    }
+    cmd.push(0);
+    let si = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+    let res = unsafe {
+        CreateProcessW(
+            PCWSTR::null(),
+            Some(windows::core::PWSTR(cmd.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_NO_WINDOW,
+            None,
+            PCWSTR::null(),
+            &si,
+            &mut pi,
+        )
+    };
+    if res.is_err() {
+        return false;
+    }
+    unsafe {
+        let _ = CloseHandle(pi.hProcess);
+        let _ = CloseHandle(pi.hThread);
+    }
+    true
+}
+
 struct WinHttpHandle(*mut c_void);
 
 impl Drop for WinHttpHandle {
@@ -745,6 +828,170 @@ pub fn http_get(url: &str, headers: &str, timeout_ms: i32) -> Option<String> {
             }
         }
         Some(String::from_utf8_lossy(&body).into_owned())
+    }
+}
+
+/// Downloads an `https://` URL to `dest` (following redirects) and reports byte progress.
+/// On failure no partial file is left behind.
+pub fn http_download(
+    url: &str,
+    headers: &str,
+    timeout_ms: i32,
+    dest: &str,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<u64, String> {
+    let res = http_download_inner(url, headers, timeout_ms, dest, progress);
+    if res.is_err() {
+        let _ = std::fs::remove_file(dest);
+    }
+    res
+}
+
+fn http_download_inner(
+    url: &str,
+    headers: &str,
+    timeout_ms: i32,
+    dest: &str,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<u64, String> {
+    use std::io::Write;
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or_else(|| "unsupported URL".to_string())?;
+    let (host, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if host.is_empty() || host.contains('@') || host.contains(' ') {
+        return Err("invalid URL".into());
+    }
+    let agent = to_wide("rbxclean");
+    let host_w = to_wide(host);
+    let verb = to_wide("GET");
+    let path_w = to_wide(path);
+    let mut headers_w: Vec<u16> = headers.encode_utf16().collect();
+    if !headers.is_empty() {
+        headers_w.extend("\r\n".encode_utf16());
+    }
+    unsafe {
+        let session = WinHttpOpen(
+            PCWSTR(agent.as_ptr()),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        );
+        if session.is_null() {
+            return Err("network error".into());
+        }
+        let session = WinHttpHandle(session);
+        let _ = WinHttpSetTimeouts(session.0, timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+        let connect = WinHttpConnect(
+            session.0,
+            PCWSTR(host_w.as_ptr()),
+            INTERNET_DEFAULT_HTTPS_PORT,
+            0,
+        );
+        if connect.is_null() {
+            return Err("network error".into());
+        }
+        let connect = WinHttpHandle(connect);
+        let request = WinHttpOpenRequest(
+            connect.0,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        );
+        if request.is_null() {
+            return Err("network error".into());
+        }
+        let request = WinHttpHandle(request);
+        let policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+        let _ = WinHttpSetOption(
+            Some(request.0 as *const c_void),
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            Some(&policy.to_le_bytes()),
+        );
+        let hdr = if headers_w.is_empty() {
+            None
+        } else {
+            Some(&headers_w[..])
+        };
+        WinHttpSendRequest(request.0, hdr, None, 0, 0, 0)
+            .map_err(|_| "network error".to_string())?;
+        WinHttpReceiveResponse(request.0, std::ptr::null_mut())
+            .map_err(|_| "network error".to_string())?;
+        let mut status = 0u32;
+        let mut len = size_of::<u32>() as u32;
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status as *mut u32 as *mut c_void),
+            &mut len,
+            std::ptr::null_mut(),
+        )
+        .ok();
+        if status != 200 {
+            return Err(format!("HTTP status {status}"));
+        }
+        let mut content_length: Option<u64> = None;
+        let mut clen = 0u32;
+        let mut clen_len = size_of::<u32>() as u32;
+        if WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut clen as *mut u32 as *mut c_void),
+            &mut clen_len,
+            std::ptr::null_mut(),
+        )
+        .is_ok()
+            && clen > 0
+        {
+            content_length = Some(clen as u64);
+        }
+        if let Some(parent) = std::path::Path::new(dest).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|_| "write failed".to_string())?;
+        }
+        let mut file = std::fs::File::create(dest).map_err(|_| "write failed".to_string())?;
+        let mut total = 0u64;
+        let mut sent_any = false;
+        loop {
+            let mut avail = 0u32;
+            WinHttpQueryDataAvailable(request.0, &mut avail)
+                .map_err(|_| "network error".to_string())?;
+            if avail == 0 {
+                break;
+            }
+            let mut buf = [0u8; 64 * 1024];
+            let mut read = 0u32;
+            WinHttpReadData(
+                request.0,
+                buf.as_mut_ptr() as *mut c_void,
+                buf.len() as u32,
+                &mut read,
+            )
+            .map_err(|_| "network error".to_string())?;
+            if read == 0 {
+                break;
+            }
+            file.write_all(&buf[..read as usize])
+                .map_err(|_| "write failed".to_string())?;
+            total += read as u64;
+            sent_any = true;
+            progress(total, content_length);
+        }
+        if !sent_any && content_length.is_some_and(|n| n > 0) {
+            return Err("download interrupted".into());
+        }
+        file.flush().map_err(|_| "write failed".to_string())?;
+        Ok(total)
     }
 }
 

@@ -77,6 +77,8 @@ pub struct Item {
     pub danger: bool,
     pub found: bool,
     pub checked: bool,
+    /// True when the user excluded this path in the settings; never cleaned.
+    pub excluded: bool,
     pub label: Label,
     /// Top-level child names of a directory that must be kept, separated by `|`.
     pub keep: Option<&'static str>,
@@ -145,6 +147,7 @@ fn add(
         danger,
         found: false,
         checked: false,
+        excluded: false,
         label,
         keep,
         path,
@@ -268,6 +271,7 @@ fn add_run(
             danger: false,
             found: false,
             checked: false,
+            excluded: false,
             label,
             keep: None,
             path: path.clone(),

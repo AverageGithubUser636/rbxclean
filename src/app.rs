@@ -23,6 +23,7 @@ use crate::proc;
 use crate::quarantine;
 use crate::report;
 use crate::scan;
+use crate::settings::{self, Settings};
 use crate::theme::{self, Palette, ThemeMode};
 use crate::update;
 use crate::util;
@@ -39,6 +40,48 @@ const SPLASH_FADE_MS: u64 = 160;
 enum Menu {
     Level,
     Lang,
+}
+
+/// Which screen the main window is currently showing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Main,
+    Settings,
+    Quarantine,
+}
+
+/// Editable single-line fields on the settings screen.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsField {
+    QuarantineDir,
+    MaxAge,
+    MaxSize,
+    Exclusion,
+}
+
+/// State of the in-app updater banner.
+enum UpdateState {
+    Idle,
+    Available(String),
+    Downloading {
+        tag: String,
+        done: u64,
+        total: Option<u64>,
+    },
+    Ready {
+        tag: String,
+        new_file: String,
+    },
+    Failed(String),
+}
+
+/// Actions offered by the quarantine manager.
+#[derive(Clone)]
+enum QuarantineOp {
+    Restore(String),
+    Delete(String),
+    Clear,
+    Prune,
 }
 
 /// Messages emitted by the background cleanup task.
@@ -85,8 +128,24 @@ pub struct CleanerApp {
     work_detail: String,
     theme_mode: ThemeMode,
     _appearance_sub: Option<Subscription>,
-    /// Newer release tag reported by the background update check.
-    update_tag: Option<String>,
+    view: View,
+    /// Persisted settings, reloaded at startup and edited by the settings screen.
+    settings: Settings,
+    set_quarantine: String,
+    set_max_age: String,
+    set_max_mb: String,
+    set_exclusion_input: String,
+    set_exclusions: Vec<String>,
+    set_focus: Option<SettingsField>,
+    settings_msg: String,
+    settings_dirty: bool,
+    checking_update: bool,
+    q_sessions: Vec<quarantine::SessionInfo>,
+    q_msg: String,
+    /// True after a restore so returning to the main view rescans.
+    q_dirty: bool,
+    /// Update banner state (available, downloading, ready to install, failed).
+    update: UpdateState,
     /// Outcome of the last cleanup, used by the completion dialog's summary export.
     last_outcome: Option<CleanOutcome>,
     icon: Arc<Image>,
@@ -100,6 +159,7 @@ impl CleanerApp {
         exe_path: String,
         exe_dir: String,
     ) -> Self {
+        let settings = Settings::load();
         Self {
             lang,
             level: 1,
@@ -129,7 +189,21 @@ impl CleanerApp {
             work_detail: String::new(),
             theme_mode: ThemeMode::load(),
             _appearance_sub: None,
-            update_tag: None,
+            view: View::Main,
+            settings,
+            set_quarantine: String::new(),
+            set_max_age: String::new(),
+            set_max_mb: String::new(),
+            set_exclusion_input: String::new(),
+            set_exclusions: Vec::new(),
+            set_focus: None,
+            settings_msg: String::new(),
+            settings_dirty: false,
+            checking_update: false,
+            q_sessions: Vec::new(),
+            q_msg: String::new(),
+            q_dirty: false,
+            update: UpdateState::Idle,
             last_outcome: None,
             icon: Arc::new(Image::from_bytes(
                 ImageFormat::Png,
@@ -146,19 +220,30 @@ impl CleanerApp {
         }));
         window.focus(&self.focus_handle, cx);
 
-        let bg = cx
-            .background_executor()
-            .spawn(async move { update::check_blocking() });
-        cx.spawn(async move |this, cx| {
-            let tag = bg.await;
-            if let Some(tag) = tag {
-                let _ = this.update(cx, |this, cx| {
-                    this.update_tag = Some(tag);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        // Retention cleanup runs in the background; failures are non-fatal.
+        cx.background_executor()
+            .spawn(async move {
+                let _ = quarantine::prune_from_settings();
+            })
+            .detach();
+
+        if self.settings.check_updates {
+            let bg = cx
+                .background_executor()
+                .spawn(async move { update::check_blocking() });
+            cx.spawn(async move |this, cx| {
+                let tag = bg.await;
+                if let Some(tag) = tag {
+                    let _ = this.update(cx, |this, cx| {
+                        if matches!(&this.update, UpdateState::Idle) {
+                            this.update = UpdateState::Available(tag);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
     }
 
     pub fn start_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -198,6 +283,7 @@ impl CleanerApp {
 
         let lang = self.lang;
         let all = self.all_profiles;
+        let exclusions = self.settings.exclusions.clone();
         let (progress_tx, mut progress_rx) =
             futures::channel::mpsc::unbounded::<scan::ScanUpdate>();
         let bg = cx.background_executor().spawn(async move {
@@ -208,6 +294,7 @@ impl CleanerApp {
                 };
                 scan::scan_items_detailed(&mut set.items, lang, &mut report);
             }
+            settings::apply_exclusions(&mut set.items, &exclusions);
             set
         });
 
@@ -236,7 +323,7 @@ impl CleanerApp {
                 let sel = this.level;
                 for it in set.items.iter_mut() {
                     if it.found {
-                        it.checked = !it.danger && (it.level as usize) <= sel;
+                        it.checked = !it.danger && !it.excluded && (it.level as usize) <= sel;
                     }
                 }
                 this.visible = set
@@ -328,6 +415,9 @@ impl CleanerApp {
             return;
         };
         if let Some(it) = target.items.get_mut(idx) {
+            if it.excluded {
+                return;
+            }
             it.checked = !it.checked;
         } else {
             return;
@@ -346,7 +436,7 @@ impl CleanerApp {
         if let Some(target) = self.target.as_mut() {
             for it in target.items.iter_mut() {
                 if it.found {
-                    it.checked = !it.danger && (it.level as usize) <= level;
+                    it.checked = !it.danger && !it.excluded && (it.level as usize) <= level;
                 }
             }
             self.refresh_totals();
@@ -361,6 +451,8 @@ impl CleanerApp {
             return;
         }
         self.lang = lang;
+        self.settings.lang = Some(lang);
+        self.settings.save();
         self.start_scan(window, cx);
     }
 
@@ -472,10 +564,11 @@ impl CleanerApp {
             self.show_info(window, cx, msg);
             return;
         }
-        let danger = self
-            .target
-            .as_ref()
-            .is_some_and(|t| t.items.iter().any(|it| it.found && it.checked && it.danger));
+        let danger = self.target.as_ref().is_some_and(|t| {
+            t.items
+                .iter()
+                .any(|it| it.found && it.checked && !it.excluded && it.danger)
+        });
         let sz = util::fmt_size(self.total_size, lang);
         let msg = i18n::tf(
             lang,
@@ -501,7 +594,7 @@ impl CleanerApp {
             .map(|t| {
                 t.items
                     .iter()
-                    .filter(|it| it.found && it.checked)
+                    .filter(|it| it.found && it.checked && !it.excluded)
                     .cloned()
                     .collect()
             })
@@ -556,7 +649,7 @@ impl CleanerApp {
                 let status_tx = tx.clone();
                 let progress_tx = tx.clone();
                 let detail_tx = tx;
-                clean::clean_with_options(
+                let outcome = clean::clean_with_options(
                     &items,
                     &profiles,
                     &exe_dir,
@@ -570,7 +663,10 @@ impl CleanerApp {
                     &mut |u| {
                         let _ = detail_tx.unbounded_send(CleanEvent::Detail(u));
                     },
-                )
+                );
+                // Enforce the retention limits right after a cleanup, keeping the new session.
+                let _ = quarantine::prune_from_settings();
+                outcome
             });
 
             while let Some(event) = rx.next().await {
@@ -771,11 +867,444 @@ impl CleanerApp {
         .detach();
     }
 
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.open_menu = None;
+        self.set_quarantine = self.settings.quarantine_dir.clone().unwrap_or_default();
+        self.set_max_age = self.settings.max_age_days.to_string();
+        self.set_max_mb = self.settings.max_size_mb.to_string();
+        self.set_exclusions = self.settings.exclusions.clone();
+        self.set_exclusion_input.clear();
+        self.set_focus = None;
+        self.settings_msg.clear();
+        self.settings_dirty = false;
+        self.view = View::Settings;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_focus = None;
+        self.view = View::Main;
+        if self.settings_dirty {
+            self.settings_dirty = false;
+            self.start_scan(window, cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
+        let raw_q = self.set_quarantine.trim().to_string();
+        if !raw_q.is_empty() && !settings::is_absolute_path(&win::expand_env(&raw_q)) {
+            self.settings_msg = i18n::t(self.lang, sid::SET_BAD_PATH).to_string();
+            cx.notify();
+            return;
+        }
+        self.settings.quarantine_dir = (!raw_q.is_empty()).then_some(raw_q);
+        self.settings.max_age_days = self.set_max_age.trim().parse::<u32>().unwrap_or(0);
+        self.settings.max_size_mb = self.set_max_mb.trim().parse::<u32>().unwrap_or(0);
+        self.settings.exclusions = self.set_exclusions.clone();
+        self.settings.lang = Some(self.lang);
+        self.settings.save();
+        self.set_quarantine = self.settings.quarantine_dir.clone().unwrap_or_default();
+        self.set_max_age = self.settings.max_age_days.to_string();
+        self.set_max_mb = self.settings.max_size_mb.to_string();
+        self.set_exclusions = self.settings.exclusions.clone();
+        self.settings_msg = i18n::t(self.lang, sid::SET_SAVED).to_string();
+        self.settings_dirty = true;
+        cx.notify();
+    }
+
+    fn add_exclusion(&mut self, cx: &mut Context<Self>) {
+        let raw = self.set_exclusion_input.trim().to_string();
+        if raw.is_empty() {
+            return;
+        }
+        if !settings::is_absolute_path(&win::expand_env(&raw)) {
+            self.settings_msg = i18n::t(self.lang, sid::SET_BAD_PATH).to_string();
+            cx.notify();
+            return;
+        }
+        if !self
+            .set_exclusions
+            .iter()
+            .any(|e| e.eq_ignore_ascii_case(&raw))
+        {
+            self.set_exclusions.push(raw);
+        }
+        self.set_exclusion_input.clear();
+        self.settings_msg.clear();
+        cx.notify();
+    }
+
+    fn remove_exclusion(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.set_exclusions.len() {
+            self.set_exclusions.remove(idx);
+            cx.notify();
+        }
+    }
+
+    fn set_settings_lang(&mut self, lang: usize, cx: &mut Context<Self>) {
+        if lang >= NLANG {
+            return;
+        }
+        if self.lang != lang {
+            self.lang = lang;
+            self.settings.lang = Some(lang);
+            self.settings.save();
+            self.settings_dirty = true;
+        }
+        cx.notify();
+    }
+
+    fn check_updates_now(&mut self, cx: &mut Context<Self>) {
+        if self.checking_update {
+            return;
+        }
+        self.checking_update = true;
+        self.settings_msg = i18n::t(self.lang, sid::SET_CHECKING).to_string();
+        cx.notify();
+        let bg = cx
+            .background_executor()
+            .spawn(async move { update::check_blocking() });
+        cx.spawn(async move |this, cx| {
+            let tag = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                this.checking_update = false;
+                match tag {
+                    Some(tag) => {
+                        this.settings_msg =
+                            i18n::tf(this.lang, sid::UPDATE_AVAILABLE, &[Arg::S(&tag)]);
+                        if !matches!(
+                            &this.update,
+                            UpdateState::Downloading { .. } | UpdateState::Ready { .. }
+                        ) {
+                            this.update = UpdateState::Available(tag);
+                        }
+                    }
+                    None => {
+                        this.settings_msg = i18n::t(this.lang, sid::SET_UPTODATE).to_string();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_quarantine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.open_menu = None;
+        self.q_msg.clear();
+        self.q_dirty = false;
+        self.q_sessions = quarantine::list_sessions_info();
+        self.view = View::Quarantine;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn close_quarantine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.view = View::Main;
+        if self.q_dirty {
+            self.q_dirty = false;
+            self.start_scan(window, cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    fn refresh_quarantine(&mut self) {
+        self.q_sessions = quarantine::list_sessions_info();
+    }
+
+    fn open_quarantine_folder(&mut self, cx: &mut Context<Self>) {
+        let root = quarantine::default_root();
+        let _ = std::fs::create_dir_all(&root);
+        if win::shell_open_path(&root.to_string_lossy()) {
+            self.q_msg.clear();
+        } else {
+            self.q_msg = i18n::t(self.lang, sid::Q_FAILED).to_string();
+        }
+        cx.notify();
+    }
+
+    fn confirm_quarantine_op(
+        &mut self,
+        op: QuarantineOp,
+        confirm: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
+        let lang = self.lang;
+        let Some(confirm) = confirm else {
+            self.run_quarantine_op(op, cx);
+            return;
+        };
+        let (main, detail) = prompt_parts(i18n::t(lang, confirm));
+        let receiver = window.prompt(
+            PromptLevel::Warning,
+            &main,
+            detail.as_deref(),
+            &yes_no(lang),
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if receiver.await != Ok(0) {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.run_quarantine_op(op, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn run_quarantine_op(&mut self, op: QuarantineOp, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.cleaning = false;
+        let lang = self.lang;
+        self.q_msg.clear();
+        cx.notify();
+        let root = quarantine::default_root();
+        let max_age = self.settings.max_age_days;
+        let max_mb = self.settings.max_size_mb;
+        let was_restore = matches!(op, QuarantineOp::Restore(_));
+        let bg = cx.background_executor().spawn(async move {
+            match op {
+                QuarantineOp::Restore(name) => match quarantine::restore_session_in(&root, &name) {
+                    Some(st) => i18n::tf(
+                        lang,
+                        sid::RESTORE_DONE,
+                        &[Arg::U(st.restored as u64), Arg::U(st.failed as u64)],
+                    ),
+                    None => i18n::t(lang, sid::Q_FAILED).to_string(),
+                },
+                QuarantineOp::Delete(name) => {
+                    if quarantine::delete_session_in(&root, &name) {
+                        i18n::t(lang, sid::Q_DELETE_DONE).to_string()
+                    } else {
+                        i18n::t(lang, sid::Q_FAILED).to_string()
+                    }
+                }
+                QuarantineOp::Clear => {
+                    let n = quarantine::clear_in(&root);
+                    i18n::tf(lang, sid::Q_CLEAR_DONE, &[Arg::U(n as u64)])
+                }
+                QuarantineOp::Prune => {
+                    let r = quarantine::prune_in(&root, max_age, max_mb);
+                    let freed = util::fmt_size(r.freed, lang);
+                    i18n::tf(
+                        lang,
+                        sid::Q_PRUNE_DONE,
+                        &[Arg::U(r.removed as u64), Arg::S(&freed)],
+                    )
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let msg = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.q_msg = msg;
+                if was_restore {
+                    this.q_dirty = true;
+                }
+                this.refresh_quarantine();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_update_download(&mut self, tag: String, cx: &mut Context<Self>) {
+        if matches!(&self.update, UpdateState::Downloading { .. })
+            || matches!(&self.update, UpdateState::Ready { .. })
+        {
+            return;
+        }
+        let dest = std::env::temp_dir().join("rbxclean-update.exe");
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<(u64, Option<u64>)>();
+        let tag_bg = tag.clone();
+        let dest_bg = dest.clone();
+        let bg = cx.background_executor().spawn(async move {
+            update::download_blocking(&tag_bg, &dest_bg, &mut |done, total| {
+                let _ = tx.unbounded_send((done, total));
+            })
+        });
+        self.update = UpdateState::Downloading {
+            tag: tag.clone(),
+            done: 0,
+            total: None,
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            while let Some((done, total)) = rx.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    let current = match &this.update {
+                        UpdateState::Downloading { tag, .. } => Some(tag.clone()),
+                        _ => None,
+                    };
+                    if let Some(tag) = current {
+                        this.update = UpdateState::Downloading { tag, done, total };
+                        cx.notify();
+                    }
+                });
+            }
+            let result = bg.await;
+            let _ = this.update(cx, |this, cx| {
+                this.update = match result {
+                    Ok(()) => UpdateState::Ready {
+                        tag: tag.clone(),
+                        new_file: dest.to_string_lossy().into_owned(),
+                    },
+                    Err(e) => UpdateState::Failed(e),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn apply_update(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let UpdateState::Ready { new_file, .. } = &self.update else {
+            return;
+        };
+        let new_file = new_file.clone();
+        let exe = self.exe_path.clone();
+        if update::launch_apply_helper(&exe, &exe, &new_file) {
+            cx.quit();
+        } else {
+            self.update =
+                UpdateState::Failed(i18n::t(self.lang, sid::UPDATE_APPLY_FAIL).to_string());
+            cx.notify();
+        }
+    }
+
+    fn dismiss_update(&mut self, cx: &mut Context<Self>) {
+        if !matches!(&self.update, UpdateState::Downloading { .. }) {
+            self.update = UpdateState::Idle;
+            cx.notify();
+        }
+    }
+
+    /// Handles keys while a settings text field is focused. Returns true when consumed.
+    fn handle_settings_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(field) = self.set_focus else {
+            return false;
+        };
+        let key = ev.keystroke.key.to_ascii_lowercase();
+        let mods = ev.keystroke.modifiers;
+        if key == "escape" {
+            self.set_focus = None;
+            cx.notify();
+            return true;
+        }
+        if key == "enter" {
+            if field == SettingsField::Exclusion {
+                self.add_exclusion(cx);
+            } else {
+                self.set_focus = None;
+                cx.notify();
+            }
+            return true;
+        }
+        if key == "backspace" {
+            if let Some(buf) = self.field_mut(field) {
+                buf.pop();
+            }
+            self.settings_msg.clear();
+            cx.notify();
+            return true;
+        }
+        if (mods.control || mods.platform) && key == "v" {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let line = text.lines().next().unwrap_or("").trim().to_string();
+                if !line.is_empty() {
+                    self.append_field_text(field, &line);
+                }
+            }
+            cx.notify();
+            return true;
+        }
+        if mods.control || mods.platform || mods.alt {
+            return true;
+        }
+        if let Some(ch) = ev.keystroke.key_char.as_deref()
+            && !ch.is_empty()
+            && ch.chars().all(|c| !c.is_control())
+        {
+            self.append_field_text(field, ch);
+            cx.notify();
+        }
+        true
+    }
+
+    fn field_mut(&mut self, field: SettingsField) -> Option<&mut String> {
+        match field {
+            SettingsField::QuarantineDir => Some(&mut self.set_quarantine),
+            SettingsField::MaxAge => Some(&mut self.set_max_age),
+            SettingsField::MaxSize => Some(&mut self.set_max_mb),
+            SettingsField::Exclusion => Some(&mut self.set_exclusion_input),
+        }
+    }
+
+    fn append_field_text(&mut self, field: SettingsField, text: &str) {
+        self.settings_msg.clear();
+        let numeric = matches!(field, SettingsField::MaxAge | SettingsField::MaxSize);
+        if let Some(buf) = self.field_mut(field) {
+            for ch in text.chars() {
+                if numeric {
+                    if ch.is_ascii_digit() && buf.len() < 6 {
+                        buf.push(ch);
+                    }
+                } else if !ch.is_control() && buf.chars().count() < 260 {
+                    buf.push(ch);
+                }
+            }
+        }
+    }
+
     fn handle_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.splash_visible {
             return;
         }
+        if self.view == View::Settings && self.handle_settings_key(ev, cx) {
+            return;
+        }
         let key = ev.keystroke.key.to_ascii_lowercase();
+        if self.view == View::Settings {
+            if key == "escape" {
+                self.close_settings(window, cx);
+            } else if key == "enter" && !self.busy {
+                self.save_settings(cx);
+            }
+            return;
+        }
+        if self.view == View::Quarantine {
+            if key == "escape" && !self.busy {
+                self.close_quarantine(window, cx);
+            } else if key == "f5" && !self.busy {
+                self.q_sessions = quarantine::list_sessions_info();
+                cx.notify();
+            }
+            return;
+        }
         match key.as_str() {
             "escape" => {
                 if self.cleaning && self.busy {
@@ -1070,7 +1599,7 @@ impl CleanerApp {
 
     fn render_small_button(
         &self,
-        id: &'static str,
+        id: impl Into<gpui::ElementId>,
         label: String,
         enabled: bool,
         p: Palette,
@@ -1105,13 +1634,76 @@ impl CleanerApp {
 
     fn render_update_banner(
         &self,
-        tag: &str,
         lang: usize,
         p: Palette,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let text = i18n::tf(lang, sid::UPDATE_AVAILABLE, &[Arg::S(tag)]);
-        div()
+    ) -> Option<AnyElement> {
+        let (text, action, dismissible) = match &self.update {
+            UpdateState::Idle => return None,
+            UpdateState::Available(tag) => (
+                i18n::tf(lang, sid::UPDATE_AVAILABLE, &[Arg::S(tag)]),
+                Some((
+                    "update-download",
+                    i18n::t(lang, sid::UPDATE_DOWNLOAD).to_string(),
+                    Some(tag.clone()),
+                )),
+                true,
+            ),
+            UpdateState::Downloading { done, total, .. } => {
+                let pct = download_percent(*done, *total).unwrap_or(0);
+                (
+                    i18n::tf(lang, sid::UPDATE_DOWNLOADING, &[Arg::U(pct as u64)]),
+                    None,
+                    false,
+                )
+            }
+            UpdateState::Ready { tag, .. } => (
+                i18n::tf(lang, sid::UPDATE_READY, &[Arg::S(tag)]),
+                Some((
+                    "update-restart",
+                    i18n::t(lang, sid::UPDATE_RESTART).to_string(),
+                    None,
+                )),
+                true,
+            ),
+            UpdateState::Failed(reason) => (
+                i18n::tf(lang, sid::UPDATE_FAILED, &[Arg::S(reason)]),
+                None,
+                true,
+            ),
+        };
+        let busy = self.busy;
+        let action_btn = action.map(|(id, label, download_tag)| {
+            let btn = div()
+                .id(id)
+                .flex_shrink_0()
+                .h(px(22.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .rounded_md()
+                .bg(rgb(p.accent))
+                .text_color(rgb(p.on_accent))
+                .font_weight(FontWeight::MEDIUM);
+            match download_tag {
+                Some(tag) => btn
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(p.accent_hover)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.start_update_download(tag.clone(), cx);
+                    }))
+                    .child(label),
+                None if busy => btn.opacity(0.55).child(label),
+                None => btn
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(p.accent_hover)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        this.apply_update(cx);
+                    }))
+                    .child(label),
+            }
+        });
+        let mut banner = div()
             .id("update-banner")
             .flex()
             .flex_row()
@@ -1133,27 +1725,12 @@ impl CleanerApp {
                     .truncate()
                     .whitespace_nowrap()
                     .child(text),
-            )
-            .child(
-                div()
-                    .id("update-download")
-                    .flex_shrink_0()
-                    .h(px(22.))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .rounded_md()
-                    .bg(rgb(p.accent))
-                    .text_color(rgb(p.on_accent))
-                    .font_weight(FontWeight::MEDIUM)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(p.accent_hover)))
-                    .on_click(cx.listener(|_this, _: &ClickEvent, _window, _cx| {
-                        win::shell_open_path(update::RELEASES_PAGE);
-                    }))
-                    .child(i18n::t(lang, sid::UPDATE_DOWNLOAD)),
-            )
-            .child(
+            );
+        if let Some(btn) = action_btn {
+            banner = banner.child(btn);
+        }
+        if dismissible {
+            banner = banner.child(
                 div()
                     .id("update-dismiss")
                     .flex_shrink_0()
@@ -1162,13 +1739,695 @@ impl CleanerApp {
                     .text_color(rgb(p.muted))
                     .hover(move |s| s.text_color(rgb(p.text)))
                     .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                        this.update_tag = None;
-                        cx.notify();
+                        this.dismiss_update(cx);
                     }))
                     .child("✕"),
+            );
+        }
+        Some(banner.into_any_element())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_text_field(
+        &self,
+        id: &'static str,
+        field: SettingsField,
+        value: &str,
+        placeholder: &str,
+        fixed_width: Option<f32>,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let focused = self.set_focus == Some(field);
+        let (label, muted) = if value.is_empty() && !focused {
+            (placeholder.to_string(), true)
+        } else if focused {
+            (format!("{value}▏"), false)
+        } else {
+            (value.to_string(), false)
+        };
+        let field_div = div()
+            .id(id)
+            .h(px(28.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(if focused { p.accent } else { p.border }))
+            .bg(rgb(p.bg))
+            .text_sm()
+            .text_color(rgb(if muted { p.muted } else { p.text }))
+            .cursor_text()
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.set_focus = Some(field);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .min_w(px(0.))
+                    .truncate()
+                    .whitespace_nowrap()
+                    .child(label),
+            );
+        match fixed_width {
+            Some(w) => field_div.w(px(w)).flex_shrink_0(),
+            None => field_div.flex_1().min_w(px(0.)),
+        }
+    }
+
+    fn render_settings(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let lang = self.lang;
+        let busy = self.busy;
+        let title = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex_1()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(i18n::t(lang, sid::BTN_SETTINGS)),
             )
+            .child(self.render_small_button(
+                "btn-settings-back",
+                i18n::t(lang, sid::BTN_BACK).to_string(),
+                !busy,
+                p,
+                cx,
+                |this, window, cx| this.close_settings(window, cx),
+            ));
+
+        let theme_btn = self.render_small_button(
+            "set-theme",
+            i18n::t(lang, self.theme_mode.label_id()).to_string(),
+            true,
+            p,
+            cx,
+            |this, _window, cx| this.toggle_theme(cx),
+        );
+        let check_now = self.render_small_button(
+            "set-check-now",
+            i18n::t(lang, sid::SET_CHECK_NOW).to_string(),
+            !self.checking_update,
+            p,
+            cx,
+            |this, _window, cx| this.check_updates_now(cx),
+        );
+        let auto_checked = self.settings.check_updates;
+        let auto_row = div()
+            .id("set-auto-update")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .flex_shrink_0()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.settings.check_updates = !this.settings.check_updates;
+                this.settings.save();
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .size(px(16.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(if auto_checked {
+                        p.accent
+                    } else {
+                        p.check_border
+                    }))
+                    .bg(rgb(if auto_checked { p.accent } else { p.panel }))
+                    .when(auto_checked, |d| {
+                        d.child(
+                            div()
+                                .text_color(rgb(p.on_accent))
+                                .text_size(px(11.))
+                                .child("✓"),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(p.text))
+                    .child(i18n::t(lang, sid::SET_AUTO_UPDATE)),
+            );
+        let general_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .w(px(86.))
+                    .flex_shrink_0()
+                    .text_sm()
+                    .text_color(rgb(p.muted))
+                    .child(i18n::t(lang, sid::SET_THEME)),
+            )
+            .child(theme_btn)
+            .child(div().flex_1())
+            .child(check_now);
+        let auto_update_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .flex_shrink_0()
+            .child(div().w(px(86.)).flex_shrink_0())
+            .child(auto_row);
+
+        let mut lang_grid = div().flex().flex_col().gap(px(4.));
+        for row in 0..4 {
+            let mut r = div().flex().flex_row().gap(px(4.));
+            for col in 0..4 {
+                let i = row * 4 + col;
+                if i >= NLANG {
+                    break;
+                }
+                let selected = self.lang == i;
+                let btn = div()
+                    .id(("set-lang", i))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(if selected { p.accent } else { p.border }))
+                    .bg(rgb(if selected { p.select_bg } else { p.panel }))
+                    .text_size(px(12.))
+                    .text_color(rgb(p.text))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(p.row_hover)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.set_settings_lang(i, cx);
+                    }))
+                    .child(
+                        div()
+                            .truncate()
+                            .whitespace_nowrap()
+                            .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                            .child(LANGS[i].name),
+                    );
+                r = r.child(btn);
+            }
+            lang_grid = lang_grid.child(r);
+        }
+        let lang_row = div()
+            .flex()
+            .flex_row()
+            .items_start()
+            .gap(px(8.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .w(px(86.))
+                    .flex_shrink_0()
+                    .pt(px(2.))
+                    .text_sm()
+                    .text_color(rgb(p.muted))
+                    .child(i18n::t(lang, sid::SET_LANGUAGE)),
+            )
+            .child(div().flex_1().min_w(px(0.)).child(lang_grid));
+
+        let q_dir_row = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(p.muted))
+                    .child(i18n::t(lang, sid::SET_QUARANTINE)),
+            )
+            .child(self.render_text_field(
+                "set-quarantine",
+                SettingsField::QuarantineDir,
+                &self.set_quarantine,
+                "%LOCALAPPDATA%\\rbxclean\\quarantine",
+                None,
+                p,
+                cx,
+            ));
+
+        let age_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_sm()
+                    .text_color(rgb(p.muted))
+                    .child(i18n::t(lang, sid::SET_MAX_AGE)),
+            )
+            .child(self.render_text_field(
+                "set-max-age",
+                SettingsField::MaxAge,
+                &self.set_max_age,
+                "0",
+                Some(72.),
+                p,
+                cx,
+            ));
+        let mb_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_sm()
+                    .text_color(rgb(p.muted))
+                    .child(i18n::t(lang, sid::SET_MAX_SIZE)),
+            )
+            .child(self.render_text_field(
+                "set-max-mb",
+                SettingsField::MaxSize,
+                &self.set_max_mb,
+                "0",
+                Some(72.),
+                p,
+                cx,
+            ));
+
+        let ex_label = div()
+            .flex_shrink_0()
+            .text_sm()
+            .text_color(rgb(p.text))
+            .child(i18n::t(lang, sid::SET_EXCLUSIONS));
+        let mut ex_list = div().flex().flex_col().gap(px(2.));
+        if self.set_exclusions.is_empty() {
+            ex_list = ex_list.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(p.muted))
+                    .child(i18n::t(lang, sid::SET_NO_EXCLUSIONS)),
+            );
+        } else {
+            for (i, ex) in self.set_exclusions.iter().enumerate() {
+                let row = div()
+                    .id(("ex-row", i))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(24.))
+                    .px(px(6.))
+                    .rounded_sm()
+                    .bg(rgb(p.bg))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .whitespace_nowrap()
+                            .text_sm()
+                            .text_color(rgb(p.text))
+                            .child(ex.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(("ex-remove", i))
+                            .flex_shrink_0()
+                            .px(px(4.))
+                            .cursor_pointer()
+                            .text_sm()
+                            .text_color(rgb(p.muted))
+                            .hover(move |s| s.text_color(rgb(p.danger)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.remove_exclusion(i, cx);
+                            }))
+                            .child("✕"),
+                    );
+                ex_list = ex_list.child(row);
+            }
+        }
+        let ex_input_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .flex_shrink_0()
+            .child(self.render_text_field(
+                "set-ex-input",
+                SettingsField::Exclusion,
+                &self.set_exclusion_input,
+                "C:\\...",
+                None,
+                p,
+                cx,
+            ))
+            .child(self.render_small_button(
+                "set-ex-add",
+                i18n::t(lang, sid::SET_ADD).to_string(),
+                true,
+                p,
+                cx,
+                |this, _window, cx| this.add_exclusion(cx),
+            ));
+        let ex_hint = div()
+            .flex_shrink_0()
+            .text_size(px(12.))
+            .text_color(rgb(p.muted))
+            .child(i18n::t(lang, sid::SET_EXCLUSION_HINT));
+
+        let content = div()
+            .id("settings-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .gap(px(8.))
+            .p(px(12.))
+            .overflow_y_scroll()
+            .child(general_row)
+            .child(auto_update_row)
+            .child(lang_row)
+            .child(q_dir_row)
+            .child(age_row)
+            .child(mb_row)
+            .child(ex_label)
+            .child(ex_list)
+            .child(ex_input_row)
+            .child(ex_hint);
+
+        let panel = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.panel))
+            .overflow_hidden()
+            .child(content);
+
+        let save_btn = self.render_button(
+            "btn-settings-save",
+            i18n::t(lang, sid::SET_SAVE).to_string(),
+            true,
+            true,
+            p,
+            cx,
+            |this, _window, cx| this.save_settings(cx),
+        );
+        let bottom_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.))
+            .h(px(34.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .whitespace_nowrap()
+                    .text_sm()
+                    .text_color(rgb(p.muted))
+                    .child(self.settings_msg.clone()),
+            )
+            .child(div().w(px(140.)).flex_shrink_0().flex().child(save_btn));
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .bg(rgb(p.bg))
+            .text_color(rgb(p.text))
+            .px(px(14.))
+            .pt(px(12.))
+            .pb(px(14.))
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.handle_key(ev, window, cx);
+            }))
+            .child(title)
+            .child(panel)
+            .child(bottom_row)
             .into_any_element()
     }
+
+    fn render_quarantine(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let lang = self.lang;
+        let busy = self.busy;
+        let title = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex_1()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(i18n::t(lang, sid::Q_TITLE)),
+            )
+            .child(self.render_small_button(
+                "btn-q-back",
+                i18n::t(lang, sid::BTN_BACK).to_string(),
+                !busy,
+                p,
+                cx,
+                |this, window, cx| this.close_quarantine(window, cx),
+            ));
+
+        let open_btn = self.render_small_button(
+            "q-open",
+            i18n::t(lang, sid::Q_OPEN_FOLDER).to_string(),
+            true,
+            p,
+            cx,
+            |this, _window, cx| this.open_quarantine_folder(cx),
+        );
+        let prune_btn = self.render_small_button(
+            "q-prune",
+            i18n::t(lang, sid::Q_PRUNE).to_string(),
+            !busy,
+            p,
+            cx,
+            |this, window, cx| {
+                this.confirm_quarantine_op(QuarantineOp::Prune, None, window, cx);
+            },
+        );
+        let clear_btn = self.render_small_button(
+            "q-clear",
+            i18n::t(lang, sid::Q_CLEAR).to_string(),
+            !busy && !self.q_sessions.is_empty(),
+            p,
+            cx,
+            |this, window, cx| {
+                this.confirm_quarantine_op(
+                    QuarantineOp::Clear,
+                    Some(sid::Q_CLEAR_CONFIRM),
+                    window,
+                    cx,
+                );
+            },
+        );
+        let toolbar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .flex_shrink_0()
+            .child(open_btn)
+            .child(prune_btn)
+            .child(clear_btn)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .whitespace_nowrap()
+                    .text_sm()
+                    .text_color(rgb(p.muted))
+                    .child(self.q_msg.clone()),
+            );
+
+        let root_txt = quarantine::default_root().to_string_lossy().into_owned();
+        let root_line = div()
+            .flex_shrink_0()
+            .truncate()
+            .whitespace_nowrap()
+            .text_size(px(12.))
+            .text_color(rgb(p.muted))
+            .child(root_txt);
+
+        let list_content: AnyElement = if self.q_sessions.is_empty() {
+            div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(rgb(p.muted))
+                .child(i18n::t(lang, sid::Q_EMPTY))
+                .into_any_element()
+        } else {
+            let mut list = div().flex().flex_col();
+            let total = self.q_sessions.len();
+            for (row_idx, s) in self.q_sessions.iter().rev().enumerate() {
+                let items_txt = i18n::tf(lang, sid::Q_ITEMS, &[Arg::U(s.items as u64)]);
+                let size_txt = util::fmt_size(s.bytes, lang);
+                let restore_name = s.name.clone();
+                let delete_name = s.name.clone();
+                let row = div()
+                    .id(("q-row", row_idx))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(32.))
+                    .px(px(10.))
+                    .border_b_1()
+                    .border_color(rgb(p.border))
+                    .text_sm()
+                    .child(
+                        div()
+                            .w(px(154.))
+                            .flex_shrink_0()
+                            .truncate()
+                            .whitespace_nowrap()
+                            .text_color(rgb(p.text))
+                            .child(s.date.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .whitespace_nowrap()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.muted))
+                            .child(s.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(px(84.))
+                            .flex_shrink_0()
+                            .truncate()
+                            .whitespace_nowrap()
+                            .text_color(rgb(p.muted))
+                            .child(items_txt),
+                    )
+                    .child(
+                        div()
+                            .w(px(84.))
+                            .flex_shrink_0()
+                            .truncate()
+                            .whitespace_nowrap()
+                            .text_color(rgb(p.muted))
+                            .child(size_txt),
+                    )
+                    .child(self.render_small_button(
+                        ("q-restore", row_idx),
+                        i18n::t(lang, sid::Q_RESTORE).to_string(),
+                        !busy,
+                        p,
+                        cx,
+                        move |this, window, cx| {
+                            this.confirm_quarantine_op(
+                                QuarantineOp::Restore(restore_name.clone()),
+                                Some(sid::RESTORE_CONFIRM),
+                                window,
+                                cx,
+                            );
+                        },
+                    ))
+                    .child(self.render_small_button(
+                        ("q-delete", row_idx),
+                        i18n::t(lang, sid::Q_DELETE).to_string(),
+                        !busy,
+                        p,
+                        cx,
+                        move |this, window, cx| {
+                            this.confirm_quarantine_op(
+                                QuarantineOp::Delete(delete_name.clone()),
+                                Some(sid::Q_DELETE_CONFIRM),
+                                window,
+                                cx,
+                            );
+                        },
+                    ));
+                list = list.child(row);
+            }
+            let _ = total;
+            div()
+                .id("q-scroll")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .child(list)
+                .into_any_element()
+        };
+
+        let panel = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.panel))
+            .overflow_hidden()
+            .child(list_content);
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .bg(rgb(p.bg))
+            .text_color(rgb(p.text))
+            .px(px(14.))
+            .pt(px(12.))
+            .pb(px(14.))
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.handle_key(ev, window, cx);
+            }))
+            .child(title)
+            .child(toolbar)
+            .child(root_line)
+            .child(panel)
+            .into_any_element()
+    }
+}
+
+/// Download percentage for the update banner, when the total size is known.
+fn download_percent(done: u64, total: Option<u64>) -> Option<u32> {
+    let total = total.filter(|&t| t > 0)?;
+    Some(((done.min(total) as f64 / total as f64) * 100.0).round() as u32)
 }
 
 fn yes_no(lang: usize) -> [PromptButton; 2] {
@@ -1359,6 +2618,11 @@ impl Render for CleanerApp {
         if self.splash_visible {
             return self.render_splash(p);
         }
+        match self.view {
+            View::Settings => return self.render_settings(p, cx),
+            View::Quarantine => return self.render_quarantine(p, cx),
+            View::Main => {}
+        }
         let lang = self.lang;
         let busy = self.busy;
         let count = self.visible.len();
@@ -1517,21 +2781,29 @@ impl Render for CleanerApp {
                     .child(i18n::t(lang, sid::ALLPROF)),
             );
 
-        let theme_btn = self.render_small_button(
-            "btn-theme",
-            i18n::t(lang, self.theme_mode.label_id()).to_string(),
-            true,
+        let backups_btn = self.render_small_button(
+            "btn-backups",
+            i18n::t(lang, sid::BTN_BACKUPS).to_string(),
+            !busy,
             p,
             cx,
-            |this, _window, cx| this.toggle_theme(cx),
+            |this, window, cx| this.open_quarantine(window, cx),
         );
         let restore_btn = self.render_small_button(
             "btn-restore",
             i18n::t(lang, sid::BTN_RESTORE).to_string(),
-            true,
+            !busy,
             p,
             cx,
             |this, window, cx| this.start_restore(window, cx),
+        );
+        let settings_btn = self.render_small_button(
+            "btn-settings",
+            i18n::t(lang, sid::BTN_SETTINGS).to_string(),
+            !busy,
+            p,
+            cx,
+            |this, window, cx| this.open_settings(window, cx),
         );
         let second_row = div()
             .flex()
@@ -1548,8 +2820,9 @@ impl Render for CleanerApp {
                     .items_center()
                     .gap(px(6.))
                     .flex_shrink_0()
-                    .child(theme_btn)
-                    .child(restore_btn),
+                    .child(backups_btn)
+                    .child(restore_btn)
+                    .child(settings_btn),
             );
 
         let header = div()
@@ -1617,7 +2890,12 @@ impl Render for CleanerApp {
                             continue;
                         };
                         let checked = it.checked;
-                        let label = it.label(lang);
+                        let excluded = it.excluded;
+                        let label = if excluded {
+                            format!("{}  ({})", it.label(lang), i18n::t(lang, sid::EXCLUDED))
+                        } else {
+                            it.label(lang)
+                        };
                         let prof = match it.profile {
                             Some(pi) => target
                                 .profiles
@@ -1654,7 +2932,7 @@ impl Render for CleanerApp {
                             .text_sm()
                             .text_color(rgb(p.text))
                             .when(selected, |d| d.bg(rgb(p.select_bg)))
-                            .when(!busy, |d| {
+                            .when(!busy && !excluded, |d| {
                                 d.cursor_pointer()
                                     .hover(move |s| s.bg(rgb(row_bg)))
                                     .on_click(toggle)
@@ -1681,6 +2959,14 @@ impl Render for CleanerApp {
                                                 .text_size(px(11.))
                                                 .child("✓"),
                                         )
+                                    })
+                                    .when(excluded, |d| {
+                                        d.child(
+                                            div()
+                                                .text_color(rgb(p.muted))
+                                                .text_size(px(11.))
+                                                .child("–"),
+                                        )
                                     }),
                             )
                             .child(
@@ -1689,7 +2975,13 @@ impl Render for CleanerApp {
                                     .min_w(px(0.))
                                     .truncate()
                                     .whitespace_nowrap()
-                                    .text_color(rgb(if danger { p.danger } else { p.text }))
+                                    .text_color(rgb(if excluded {
+                                        p.muted
+                                    } else if danger {
+                                        p.danger
+                                    } else {
+                                        p.text
+                                    }))
                                     .child(label),
                             )
                             .child(
@@ -1851,6 +3143,7 @@ impl Render for CleanerApp {
             .child(kill_btn)
             .child(clean_or_cancel);
 
+        let update_banner = self.render_update_banner(lang, p, cx);
         div()
             .size_full()
             .flex()
@@ -1867,9 +3160,7 @@ impl Render for CleanerApp {
             }))
             .child(top_row)
             .child(second_row)
-            .when_some(self.update_tag.clone(), |d, tag| {
-                d.child(self.render_update_banner(&tag, lang, p, cx))
-            })
+            .when_some(update_banner, |d, banner| d.child(banner))
             .child(table)
             .when(busy, |d| d.child(work_bar).child(work_detail_line))
             .child(status_line)
@@ -1881,6 +3172,16 @@ impl Render for CleanerApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_percent_clamps_and_handles_unknown_total() {
+        assert_eq!(download_percent(0, None), None);
+        assert_eq!(download_percent(5, Some(0)), None);
+        assert_eq!(download_percent(0, Some(100)), Some(0));
+        assert_eq!(download_percent(50, Some(100)), Some(50));
+        assert_eq!(download_percent(200, Some(100)), Some(100));
+        assert_eq!(download_percent(1, Some(3)), Some(33));
+    }
 
     #[test]
     fn splash_closes_only_when_scan_and_minimum_time_finished() {

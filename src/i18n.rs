@@ -117,7 +117,7 @@ mod tests {
     #[test]
     fn table_shape_is_consistent() {
         assert_eq!(LANGS.len(), NLANG);
-        assert_eq!(NSTR, 95);
+        assert_eq!(NSTR, 134);
         assert_eq!(NLANG, 16);
         assert_eq!(STRINGS.len(), NLANG);
         for row in &STRINGS {

@@ -310,7 +310,10 @@ pub fn clean_with_options(
     logger.open(exe_dir);
     logger.log("=== cleanup ===");
     let mut stats = DeleteStats::default();
-    let total = items.iter().filter(|it| it.found && it.checked).count();
+    let total = items
+        .iter()
+        .filter(|it| it.found && it.checked && !it.excluded)
+        .count();
     let mut done = 0usize;
     progress(0, total);
     emit_detail(detail, 0, total, "", 0, 0, 0);
@@ -339,7 +342,7 @@ pub fn clean_with_options(
     };
 
     for it in items {
-        if !it.found || !it.checked {
+        if !it.found || !it.checked || it.excluded {
             continue;
         }
         if is_cancelled() {
@@ -730,6 +733,7 @@ mod tests {
             danger: false,
             found: true,
             checked: true,
+            excluded: false,
             label: Label::Text(sid::LOGS),
             keep: None,
             path: path.to_string(),
